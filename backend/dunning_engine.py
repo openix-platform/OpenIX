@@ -430,9 +430,13 @@ def evaluate_dunning_plan(
         status = str(inv.get("status") or "").strip().lower()
         if status in ("paid", "void", "refunded", "draft"):
             continue
+        if int(inv.get("total_minor") or 0) <= 0:
+            continue
 
         counts["total_evaluated"] += 1
         sub = _load_subscription_for_invoice(conn, inv)
+        if sub and str(sub.get("billing_cycle") or "").strip().lower() == "lifetime_free":
+            continue
         sub_id = int(sub["id"]) if sub else inv.get("subscription_id")
         sub_status = str(sub.get("service_status") or "unknown").strip().lower() if sub else "none"
 

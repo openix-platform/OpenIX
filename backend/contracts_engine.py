@@ -1103,6 +1103,93 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
         finally:
             conn.close()
 
+    class AdminSendContractIn(BaseModel):
+        asn: int = Field(..., ge=1)
+        to_email: str = ""
+        custom_clause: str = ""
+        custom_note: str = ""
+
+    def _build_admin_asn_pdf(conn, asn: int, custom_clause: str = "") -> tuple[bytes, str, dict[str, Any], Optional[dict[str, Any]]]:
+        s = get_settings_dict(conn)
+        mrow = conn.execute("SELECT * FROM members WHERE asn=? LIMIT 1", (int(asn),)).fetchone()
+        md = dict(mrow) if mrow else None
+        urow_raw = conn.execute(
+            "SELECT * FROM users WHERE active_asn=? OR peeringdb_asns LIKE ? ORDER BY id ASC LIMIT 1",
+            (int(asn), f"%{int(asn)}%"),
+        ).fetchone()
+        ud = dict(urow_raw) if urow_raw else {
+            "email": (md or {}).get("noc_email") or "",
+            "full_name": (md or {}).get("name") or f"AS{asn}",
+            "company_name": (md or {}).get("name") or f"AS{asn}",
+            "company_logo_url": "",
+        }
+        variables = _build_contract_vars(s, ud, md, int(asn))
+        body_text = s.get("contract_body") or DEFAULT_AGREEMENT_BODY
+        clause = (custom_clause or "").strip()
+        if clause:
+            body_text = body_text.rstrip() + f"\n\n14. SPECIAL MEMBER ADDENDUM (AS{int(asn)})\n{clause}\n"
+        pdf_bytes = _generate_agreement_pdf(
+            s,
+            variables,
+            s.get("contract_title") or "INTERCONNECTION AGREEMENT",
+            s.get("contract_subtitle") or "Operating and Participation Rules",
+            body_text,
+            s.get("contract_pdf_style") or "theme",
+            member_logo_url=ud.get("company_logo_url") or "",
+        )
+        fname = f"{re.sub(r'[^A-Za-z0-9_-]+', '', s.get('ixp_shortname') or 'OpenIX')}-Agreement-AS{asn}.pdf"
+        return pdf_bytes, fname, s, md
+
+    @r.get("/admin/contracts/pdf-for-asn")
+    def admin_download_contract_for_asn(
+        asn: int = Query(..., ge=1),
+        custom_clause: str = Query(default=""),
+        admin=Depends(require_admin),
+    ):
+        conn = get_conn()
+        try:
+            pdf_bytes, fname, _, _ = _build_admin_asn_pdf(conn, int(asn), custom_clause)
+            return StreamingResponse(
+                io.BytesIO(pdf_bytes),
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+            )
+        finally:
+            conn.close()
+
+    @r.post("/admin/contracts/send-for-asn")
+    def admin_send_contract_for_asn(body: AdminSendContractIn, admin=Depends(require_admin)):
+        conn = get_conn()
+        try:
+            pdf_bytes, fname, s, md = _build_admin_asn_pdf(conn, int(body.asn), body.custom_clause)
+            target_email = (body.to_email or (md or {}).get("noc_email") or "").strip()
+            if "@" not in target_email:
+                raise HTTPException(400, f"No valid recipient email provided or found on AS{body.asn}.")
+            portal_base = (s.get("website") or "").strip().rstrip("/") or "https://ver-ix.com"
+            emit_notification(
+                conn,
+                "contract",
+                "info",
+                f"Interconnection Agreement Ready for Signature (AS{int(body.asn)})",
+                (
+                    f"1. Agreement Package:\n"
+                    f"- ASN: AS{int(body.asn)}\n"
+                    f"- Participant: {(md or {}).get('name') or f'AS{int(body.asn)}'}\n"
+                    f"- Document: {fname}\n"
+                    f"- Custom Addendum Included: {'Yes' if body.custom_clause.strip() else 'Standard Agreement'}\n\n"
+                    f"2. Next Steps:\n"
+                    f"- Sign into {portal_base}/contracts to download, sign, and upload your executed agreement.\n"
+                    + (f"- Note from NOC: {body.custom_note.strip()}\n" if body.custom_note.strip() else "")
+                ),
+                {"asn": int(body.asn), "filename": fname, "target_url": "/contracts"},
+                extra_recipients=[target_email],
+            )
+            record_audit(conn, admin.get("email", "admin"), admin.get("role", "admin"), "contract.send_asn", "contract", str(body.asn), f"Sent pre-filled agreement ({fname}) to {target_email}")
+            conn.commit()
+            return {"ok": True, "asn": int(body.asn), "filename": fname, "pdf_bytes": len(pdf_bytes), "recipient": target_email}
+        finally:
+            conn.close()
+
     # -----------------------------------------------------------------------
     # Automated Letter of Authorization (LOA) PDF Generator
     # -----------------------------------------------------------------------

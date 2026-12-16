@@ -28,6 +28,14 @@ from pydantic import BaseModel, Field
 from database import DATA_DIR, get_conn, get_settings_dict, record_audit
 from network_tools import cidr_calculate, dns_rdns_lookup, rdap_lookup, rpki_validate
 from notifier import emit_notification, render_email_template, send_mail_with_settings
+from ticket_workflow import (
+    TICKET_STATUS_PATTERN,
+    assign_ticket_core,
+    create_ticket_commercial_action_core,
+    delete_ticket_core,
+    enrich_ticket_row,
+    ensure_ticket_workflow_schema,
+)
 from security_guard import generate_captcha, is_ip_captcha_locked, verify_captcha
 
 router = APIRouter(prefix="/api/v1", tags=["enterprise"])
@@ -844,17 +852,50 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
         body: str = Field(..., min_length=1, max_length=4000)
 
     class TicketStatusIn(BaseModel):
-        status: str = Field(..., pattern="^(open|in_progress|closed)$")
+        status: str = Field(..., pattern=TICKET_STATUS_PATTERN)
+
+    class TicketAssignIn(BaseModel):
+        action: str = Field("claim", pattern="^(claim|reassign|add_collaborator|remove_collaborator|set_collaborators|unassign)$")
+        user_id: Optional[int] = None
+        staff_name: str = ""
+        collaborator_ids: Optional[list[int]] = None
+
+    class TicketCommercialActionIn(BaseModel):
+        kind: str = Field("invoice", pattern="^(invoice|quote)$")
+        title: str = Field(..., min_length=2, max_length=180)
+        amount_major: str = ""
+        amount_minor: Optional[int] = None
+        currency: str = "EUR"
+        tax_rate_bps: int = Field(0, ge=0, le=10000)
+        due_days: int = Field(14, ge=1, le=180)
+        billing_cycle: str = "monthly"
+        payment_methods: Optional[list[str]] = None
+        note: str = ""
+        set_awaiting_payment: bool = True
+
+    @r.get("/tickets/staff-list")
+    def list_ticket_staff(user=Depends(require_user)):
+        if user.get("role") not in ("admin", "staff", "superadmin"):
+            raise HTTPException(403, "Staff access required.")
+        conn = get_conn()
+        try:
+            rows = conn.execute(
+                "SELECT id, email, full_name, username, role FROM users WHERE role IN ('admin','staff','superadmin') ORDER BY id ASC"
+            ).fetchall()
+            return {"items": [dict(x) for x in rows]}
+        finally:
+            conn.close()
 
     @r.get("/tickets")
     def list_tickets(user=Depends(require_user)):
         conn = get_conn()
         try:
-            if user.get("role") in ("admin", "staff"):
+            ensure_ticket_workflow_schema(conn)
+            if user.get("role") in ("admin", "staff", "superadmin"):
                 rows = conn.execute("SELECT * FROM tickets ORDER BY updated_at DESC").fetchall()
             else:
                 rows = conn.execute("SELECT * FROM tickets WHERE user_id=? ORDER BY updated_at DESC", (int(user["sub"]),)).fetchall()
-            return {"items": [dict(x) for x in rows]}
+            return {"items": [enrich_ticket_row(x) for x in rows]}
         finally:
             conn.close()
 
@@ -903,14 +944,15 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
     def get_ticket_messages(ticket_id: int, user=Depends(require_user)):
         conn = get_conn()
         try:
+            ensure_ticket_workflow_schema(conn)
             t = conn.execute("SELECT * FROM tickets WHERE id=?", (ticket_id,)).fetchone()
             if not t:
                 raise HTTPException(404, "Ticket not found.")
-            if user.get("role") not in ("admin", "staff") and t["user_id"] != int(user["sub"]):
+            if user.get("role") not in ("admin", "staff", "superadmin") and t["user_id"] != int(user["sub"]):
                 raise HTTPException(403, "Access denied.")
             msgs = [dict(x) for x in conn.execute("SELECT * FROM ticket_messages WHERE ticket_id=? ORDER BY id ASC", (ticket_id,)).fetchall()]
             atts = [dict(x) for x in conn.execute("SELECT id, ticket_id, uploader_name, original_filename, mime_type, size_bytes, created_at FROM ticket_attachments WHERE ticket_id=? ORDER BY id ASC", (ticket_id,)).fetchall()]
-            return {"ticket": dict(t), "messages": msgs, "attachments": atts}
+            return {"ticket": enrich_ticket_row(t), "messages": msgs, "attachments": atts}
         finally:
             conn.close()
 
@@ -1071,7 +1113,78 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
                 {"ticket_id": ticket_id, "status": body.status, "target_url": "/tickets"},
                 extra_recipients=[t["user_email"]] if "@" in (t["user_email"] or "") else None,
             )
-            return {"ok": True}
+            return {"ok": True, "status": body.status}
+        finally:
+            conn.close()
+
+    @r.post("/tickets/{ticket_id}/assign")
+    def assign_ticket_endpoint(ticket_id: int, body: TicketAssignIn, request: Request, user=Depends(require_user)):
+        if user.get("role") not in ("admin", "staff", "superadmin"):
+            raise HTTPException(403, "Only NOC staff or administrators can assign tickets.")
+        conn = get_conn()
+        try:
+            uid = int(user["sub"])
+            u = conn.execute("SELECT full_name, email, role FROM users WHERE id=?", (uid,)).fetchone()
+            return assign_ticket_core(
+                conn,
+                ticket_id=ticket_id,
+                action=body.action,
+                actor_id=uid,
+                actor_name=(u["full_name"] if u else user.get("email", "NOC")),
+                actor_email=(u["email"] if u else user.get("email", "")),
+                actor_role=(u["role"] if u else user.get("role", "admin")),
+                target_user_id=body.user_id,
+                target_staff_name=body.staff_name,
+                collaborator_ids=body.collaborator_ids,
+                ip_address=_client_ip(request),
+            )
+        finally:
+            conn.close()
+
+    @r.delete("/tickets/{ticket_id}")
+    def delete_ticket_endpoint(ticket_id: int, request: Request, user=Depends(require_user)):
+        if user.get("role") not in ("admin", "staff", "superadmin"):
+            raise HTTPException(403, "Only NOC staff or administrators can delete tickets.")
+        conn = get_conn()
+        try:
+            return delete_ticket_core(
+                conn,
+                ticket_id=ticket_id,
+                actor_email=user.get("email", "admin"),
+                actor_role=user.get("role", "admin"),
+                ip_address=_client_ip(request),
+            )
+        finally:
+            conn.close()
+
+    @r.post("/tickets/{ticket_id}/commercial-action")
+    def ticket_commercial_action_endpoint(ticket_id: int, body: TicketCommercialActionIn, request: Request, user=Depends(require_user)):
+        if user.get("role") not in ("admin", "staff", "superadmin"):
+            raise HTTPException(403, "Only NOC staff or administrators can issue invoices or quotes from tickets.")
+        conn = get_conn()
+        try:
+            uid = int(user["sub"])
+            u = conn.execute("SELECT full_name, email, role FROM users WHERE id=?", (uid,)).fetchone()
+            return create_ticket_commercial_action_core(
+                conn,
+                ticket_id=ticket_id,
+                kind=body.kind,
+                title=body.title,
+                currency=body.currency,
+                actor_id=uid,
+                actor_name=(u["full_name"] if u else user.get("email", "NOC")),
+                actor_email=(u["email"] if u else user.get("email", "")),
+                actor_role=(u["role"] if u else user.get("role", "admin")),
+                amount_minor=body.amount_minor,
+                amount_major=body.amount_major,
+                tax_rate_bps=body.tax_rate_bps,
+                due_days=body.due_days,
+                billing_cycle=body.billing_cycle,
+                payment_methods=body.payment_methods,
+                note=body.note,
+                set_awaiting_payment=body.set_awaiting_payment,
+                ip_address=_client_ip(request),
+            )
         finally:
             conn.close()
 

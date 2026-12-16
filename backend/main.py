@@ -2782,7 +2782,15 @@ async def create_member(body: MemberCreateIn, request: Request, admin=Depends(re
             f"{body.name} (AS{body.asn}, {body.port_speed_mbps // 1000}G, RPKI: {rpki_status}) added to IXP fabric.",
             {"asn": body.asn, "member_id": cur.lastrowid},
         )
-        return {"ok": True, "id": cur.lastrowid, "rpki_status": rpki_status}
+        dup_warn = ""
+        if (body.noc_email or "").strip():
+            dups = conn.execute(
+                "SELECT asn, shortname FROM members WHERE LOWER(noc_email)=LOWER(?) AND asn!=?",
+                (body.noc_email.strip(), int(body.asn)),
+            ).fetchall()
+            if dups:
+                dup_warn = "Duplicate noc_email shared with: " + ", ".join(f"AS{d['asn']} ({d['shortname']})" for d in dups[:5])
+        return {"ok": True, "id": cur.lastrowid, "rpki_status": rpki_status, "duplicate_noc_email_warning": dup_warn}
     except Exception as e:
         raise HTTPException(400, f"Could not create member: {e}")
     finally:
@@ -2847,7 +2855,15 @@ async def update_member(member_id: int, body: MemberCreateIn, request: Request, 
             f"Updated member #{member_id} AS{body.asn} ({body.shortname}, status={status_val}, bgp={bgp_state_val})",
             _req_ip(request),
         )
-        return {"ok": True, "rpki_status": rpki_status, "router_vendor": rv, "router_model": rm}
+        dup_warn = ""
+        if (body.noc_email or "").strip():
+            dups = conn.execute(
+                "SELECT asn, shortname FROM members WHERE LOWER(noc_email)=LOWER(?) AND id!=?",
+                (body.noc_email.strip(), member_id),
+            ).fetchall()
+            if dups:
+                dup_warn = "Duplicate noc_email shared with: " + ", ".join(f"AS{d['asn']} ({d['shortname']})" for d in dups[:5])
+        return {"ok": True, "rpki_status": rpki_status, "router_vendor": rv, "router_model": rm, "duplicate_noc_email_warning": dup_warn}
     finally:
         conn.close()
 
@@ -4160,16 +4176,37 @@ def ixf_member_export():
         ixf_id = int(s.get("ixf_id") or 0)
         vlan_id = int(s.get("vlan_id") or 100)
 
-        vlan_obj: dict[str, Any] = {
+        vlan_list_ixf: list[dict[str, Any]] = []
+        primary_vlan_obj: dict[str, Any] = {
             "id": vlan_id,
             "name": f"{s.get('ixp_shortname', 'IXP')} Peering LAN",
         }
         v4_lan = _split_cidr_ixf(s.get("peering_lan_v4", ""))
         v6_lan = _split_cidr_ixf(s.get("peering_lan_v6", ""))
         if v4_lan:
-            vlan_obj["ipv4"] = v4_lan
+            primary_vlan_obj["ipv4"] = v4_lan
         if v6_lan:
-            vlan_obj["ipv6"] = v6_lan
+            primary_vlan_obj["ipv6"] = v6_lan
+        seen_vlan_ids: set[int] = set()
+        try:
+            for vr in conn.execute("SELECT vlan_tag, name, ipv4_prefix, ipv6_prefix FROM vlans WHERE COALESCE(is_private,0)=0 ORDER BY vlan_tag ASC, id ASC").fetchall():
+                vtag = int(vr["vlan_tag"] or 0)
+                if vtag <= 0 or vtag in seen_vlan_ids:
+                    continue
+                vo: dict[str, Any] = {"id": vtag, "name": (vr["name"] or f"VLAN {vtag}").strip()}
+                vv4 = _split_cidr_ixf(vr["ipv4_prefix"] or "")
+                vv6 = _split_cidr_ixf(vr["ipv6_prefix"] or "")
+                if vv4:
+                    vo["ipv4"] = vv4
+                if vv6:
+                    vo["ipv6"] = vv6
+                if vv4 or vv6:
+                    vlan_list_ixf.append(vo)
+                    seen_vlan_ids.add(vtag)
+        except Exception:
+            pass
+        if vlan_id not in seen_vlan_ids:
+            vlan_list_ixf.insert(0, primary_vlan_obj)
 
         ixp_obj: dict[str, Any] = {
             "shortname": s.get("ixp_shortname", ""),
@@ -4178,7 +4215,7 @@ def ixf_member_export():
             "ixp_id": ixf_id,
             "ixf_id": ixf_id,
             "peeringdb_id": int(s.get("peeringdb_ix_id") or 0),
-            "vlan": [vlan_obj],
+            "vlan": vlan_list_ixf,
             "switch": [
                 {
                     "id": sw["id"],

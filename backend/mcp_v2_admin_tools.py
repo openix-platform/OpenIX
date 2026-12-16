@@ -26,14 +26,21 @@ from database import get_settings_dict, record_audit
 from notifier import emit_notification
 from payment_providers import decrypt_secrets, encrypt_secrets
 from router_fingerprint import slugify_member_handle
+from ticket_workflow import (
+    VALID_TICKET_STATUSES,
+    assign_ticket_core,
+    create_ticket_commercial_action_core,
+    delete_ticket_core,
+    enrich_ticket_row,
+    ensure_ticket_workflow_schema,
+)
 
 VALID_SERVER_ROLES = {"ix_switch", "route_server", "edge_router", "speedtest_node", "app_host", "other"}
 VALID_SERVER_VENDORS = {
     "mikrotik", "linux_bird", "ubuntu", "debian", "cisco", "juniper",
     "arista", "huawei", "nokia", "proxmox", "vyos", "other",
 }
-VALID_TICKET_STATUSES = {"open", "pending", "in_progress", "resolved", "closed"}
-VALID_TICKET_PRIORITIES = {"low", "normal", "high", "critical"}
+VALID_TICKET_PRIORITIES = {"low", "normal", "high", "urgent", "critical"}
 
 # Safe read-only diagnostic command prefixes (permitted under `server_read` or `read_only_only` server lock)
 SAFE_READONLY_PREFIXES = (
@@ -545,11 +552,37 @@ def tool_reply_ticket(conn: sqlite3.Connection, ident: dict[str, Any], args: dic
         raise HTTPException(403, "Ticket ASN is outside this identity's allowed_asns.")
 
     now_iso = _utc_iso()
-    sender_name = str(args.get("sender_name") or f"NOC Support ({ident['name']})").strip()[:80]
+    # Allow replying under a real staff account (`staff_user_id` or matching `staff_name` e.g. Alper / Leyla)
+    sender_id = 0
+    sender_role = "admin"
+    sender_name = str(args.get("sender_name") or "").strip()[:80]
+    staff_uid = int(args.get("staff_user_id") or 0)
+    staff_lookup = str(args.get("staff_name") or args.get("staff_email") or "").strip()
+    if staff_uid > 0:
+        u = conn.execute("SELECT id, full_name, role FROM users WHERE id=? AND role IN ('admin','staff','superadmin')", (staff_uid,)).fetchone()
+        if u:
+            sender_id = int(u["id"])
+            sender_name = u["full_name"]
+            sender_role = u["role"]
+    elif staff_lookup:
+        u = conn.execute(
+            "SELECT id, full_name, role FROM users WHERE (LOWER(full_name)=LOWER(?) OR LOWER(email)=LOWER(?) OR LOWER(username)=LOWER(?)) AND role IN ('admin','staff','superadmin') LIMIT 1",
+            (staff_lookup, staff_lookup, staff_lookup),
+        ).fetchone()
+        if u:
+            sender_id = int(u["id"])
+            sender_name = u["full_name"]
+            sender_role = u["role"]
+        elif not sender_name:
+            sender_name = staff_lookup[:80]
+    if not sender_name:
+        alias = str(ident.get("agent_alias") or ident.get("name") or "NOC Support").strip()
+        sender_name = f"NOC Support ({alias})"[:80]
+
     cur = conn.execute(
         """INSERT INTO ticket_messages (ticket_id, sender_id, sender_name, sender_role, body, created_at)
-           VALUES (?, 0, ?, 'admin', ?, ?)""",
-        (tid, sender_name, body[:8000], now_iso),
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (tid, sender_id, sender_name, sender_role, body[:8000], now_iso),
     )
     msg_id = int(cur.lastrowid)
     final_status = new_status or ("in_progress" if td["status"] == "open" else td["status"])
@@ -560,10 +593,11 @@ def tool_reply_ticket(conn: sqlite3.Connection, ident: dict[str, Any], args: dic
         conn,
         "ticket",
         "info",
-        f"Ticket #{tid} Replied by NOC",
+        f"Ticket #{tid} Replied by {sender_name}",
         (
             f"1. NOC Response:\n"
             f"- Ticket ID: #{tid}\n"
+            f"- Operator: {sender_name}\n"
             f"- ASN: AS{td.get('asn') or 'N/A'}\n"
             f"- Status: {final_status.upper()}\n\n"
             f"2. Message:\n{body[:1200]}"
@@ -571,8 +605,83 @@ def tool_reply_ticket(conn: sqlite3.Connection, ident: dict[str, Any], args: dic
         meta={"ticket_id": tid, "asn": td.get("asn"), "target_url": "/tickets"},
         extra_recipients=[td.get("user_email")] if td.get("user_email") and "@" in str(td.get("user_email")) else None,
     )
-    record_audit(conn, f"mcp:{ident['name']}", "admin", "mcp.ticket.reply", "ticket", tid, f"Replied to ticket #{tid}, status={final_status}")
-    return {"ok": True, "ticket_id": tid, "message_id": msg_id, "status": final_status, "replied_at": now_iso}
+    record_audit(conn, f"mcp:{ident['name']}", "admin", "mcp.ticket.reply", "ticket", tid, f"Replied as '{sender_name}' to ticket #{tid}, status={final_status}")
+    return {"ok": True, "ticket_id": tid, "message_id": msg_id, "sender_id": sender_id, "sender_name": sender_name, "status": final_status, "replied_at": now_iso}
+
+
+def tool_delete_ticket(conn: sqlite3.Connection, ident: dict[str, Any], args: dict[str, Any], asn_allowed_fn) -> dict[str, Any]:
+    assert_any_scope(ident, ("ticket_write",), require_write=True)
+    if int(ident.get("tenant_id") or 1) != 1:
+        raise HTTPException(403, "Global ticket deletion is restricted to primary exchange tenant (tenant_id=1).")
+    tid = int(args.get("ticket_id") or 0)
+    if not tid:
+        raise HTTPException(400, "ticket_id is required.")
+    row = conn.execute("SELECT asn FROM tickets WHERE id=?", (tid,)).fetchone()
+    if not row:
+        raise HTTPException(404, f"Ticket #{tid} not found.")
+    if not asn_allowed_fn(ident, row["asn"]):
+        raise HTTPException(403, "Ticket ASN is outside this identity's allowed_asns.")
+    return delete_ticket_core(conn, ticket_id=tid, actor_email=f"mcp:{ident['name']}", actor_role="admin")
+
+
+def tool_assign_ticket(conn: sqlite3.Connection, ident: dict[str, Any], args: dict[str, Any], asn_allowed_fn) -> dict[str, Any]:
+    assert_any_scope(ident, ("ticket_write",), require_write=True)
+    if int(ident.get("tenant_id") or 1) != 1:
+        raise HTTPException(403, "Global ticket assignment is restricted to primary exchange tenant (tenant_id=1).")
+    tid = int(args.get("ticket_id") or 0)
+    if not tid:
+        raise HTTPException(400, "ticket_id is required.")
+    row = conn.execute("SELECT asn FROM tickets WHERE id=?", (tid,)).fetchone()
+    if not row:
+        raise HTTPException(404, f"Ticket #{tid} not found.")
+    if not asn_allowed_fn(ident, row["asn"]):
+        raise HTTPException(403, "Ticket ASN is outside this identity's allowed_asns.")
+    alias = str(ident.get("agent_alias") or ident.get("name") or "MCP-NOC").strip()
+    return assign_ticket_core(
+        conn,
+        ticket_id=tid,
+        action=str(args.get("action") or "claim"),
+        actor_id=int(args.get("actor_user_id") or 0),
+        actor_name=str(args.get("actor_name") or alias),
+        actor_email=f"mcp:{alias}",
+        actor_role="admin",
+        target_user_id=int(args["user_id"]) if args.get("user_id") else None,
+        target_staff_name=str(args.get("staff_name") or ""),
+        collaborator_ids=[int(x) for x in (args.get("collaborator_ids") or []) if str(x).isdigit()] or None,
+    )
+
+
+def tool_create_ticket_invoice_or_quote(conn: sqlite3.Connection, ident: dict[str, Any], args: dict[str, Any], asn_allowed_fn) -> dict[str, Any]:
+    assert_any_scope(ident, ("ticket_write", "commerce_write"), require_write=True)
+    tid = int(args.get("ticket_id") or 0)
+    if not tid:
+        raise HTTPException(400, "ticket_id is required.")
+    row = conn.execute("SELECT asn FROM tickets WHERE id=?", (tid,)).fetchone()
+    if not row:
+        raise HTTPException(404, f"Ticket #{tid} not found.")
+    if not asn_allowed_fn(ident, row["asn"]):
+        raise HTTPException(403, "Ticket ASN is outside this identity's allowed_asns.")
+    alias = str(ident.get("agent_alias") or ident.get("name") or "MCP-NOC").strip()
+    return create_ticket_commercial_action_core(
+        conn,
+        ticket_id=tid,
+        kind=str(args.get("kind") or "invoice"),
+        title=str(args.get("title") or f"IXP Service — Ticket #{tid}"),
+        currency=str(args.get("currency") or "EUR"),
+        actor_id=int(args.get("staff_user_id") or 0),
+        actor_name=str(args.get("sender_name") or alias),
+        actor_email=f"mcp:{alias}",
+        actor_role="admin",
+        amount_minor=int(args["amount_minor"]) if args.get("amount_minor") is not None else None,
+        amount_major=str(args.get("amount_major") or ""),
+        tax_rate_bps=int(args.get("tax_rate_bps") or 0),
+        due_days=int(args.get("due_days") or 14),
+        billing_cycle=str(args.get("billing_cycle") or "monthly"),
+        payment_methods=args.get("payment_methods") if isinstance(args.get("payment_methods"), list) else None,
+        note=str(args.get("note") or ""),
+        set_awaiting_payment=bool(args.get("set_awaiting_payment", True)),
+        tenant_id=int(ident.get("tenant_id") or 1),
+    )
 
 
 def tool_update_ticket_status(conn: sqlite3.Connection, ident: dict[str, Any], args: dict[str, Any], asn_allowed_fn) -> dict[str, Any]:

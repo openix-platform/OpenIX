@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
-import { Download, Eye, FileText, Image as ImageIcon, Loader2, MessageSquare, Paperclip, Plus, Send, Sparkles, X } from "lucide-react";
+import { CreditCard, Download, Eye, FileText, Image as ImageIcon, Loader2, MessageSquare, Paperclip, Plus, Send, Sparkles, Trash2, UserCheck, UserPlus, Users, X } from "lucide-react";
 import { apiGet, apiSend, getAuthToken } from "../lib/api";
 import { useAlerts } from "../lib/alerts";
 import { useI18n } from "../lib/i18n";
@@ -12,6 +12,20 @@ const PRIORITIES = [
   { id: "high", label: "High", cls: "bg-amber-100 text-amber-800" },
   { id: "urgent", label: "Urgent", cls: "bg-red-100 text-red-700" },
 ];
+const TICKET_STATUSES = [
+  { id: "open", label: "Open", cls: "bg-emerald-100 text-emerald-700" },
+  { id: "pending", label: "Pending", cls: "bg-amber-100 text-amber-800" },
+  { id: "in_progress", label: "In Progress", cls: "bg-sky-100 text-sky-700" },
+  { id: "provisioning", label: "Provisioning", cls: "bg-indigo-100 text-indigo-700" },
+  { id: "awaiting_payment", label: "Awaiting Payment", cls: "bg-orange-100 text-orange-800" },
+  { id: "awaiting_customer", label: "Awaiting Customer", cls: "bg-violet-100 text-violet-700" },
+  { id: "resolved", label: "Resolved", cls: "bg-teal-100 text-teal-700" },
+  { id: "closed", label: "Closed", cls: "bg-slate-100 text-slate-600" },
+];
+
+function statusBadge(st) {
+  return TICKET_STATUSES.find((x) => x.id === (st || "open").toLowerCase()) || TICKET_STATUSES[0];
+}
 
 function priorityBadge(p) {
   return PRIORITIES.find((x) => x.id === (p || "normal").toLowerCase()) || PRIORITIES[0];
@@ -42,20 +56,27 @@ export default function TicketsPage() {
   const [creating, setCreating] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [form, setForm] = useState({ asn: "", category: "BGP / Peering", priority: "normal", subject: "", message: "" });
+  const [staffList, setStaffList] = useState([]);
+  const [assignBusy, setAssignBusy] = useState(false);
+  const [commModal, setCommModal] = useState(null);
+  const [commBusy, setCommBusy] = useState(false);
   const msgEndRef = useRef(null);
   const msgContainerRef = useRef(null);
-  const isStaff = me?.role === "admin" || me?.role === "staff";
+  const isStaff = me?.role === "admin" || me?.role === "staff" || me?.role === "superadmin";
 
   const loadTickets = () => apiGet("/tickets").then((d) => setTickets(d.items || [])).catch(() => {});
   const loadThread = (id) => apiGet(`/tickets/${id}/messages`).then(setThread).catch(() => {});
 
   useEffect(() => {
     loadTickets();
+    if (isStaff) {
+      apiGet("/tickets/staff-list").then((d) => setStaffList(d.items || [])).catch(() => {});
+    }
     const timer = setInterval(() => {
       if (!document.hidden) loadTickets();
     }, 8000);
     return () => clearInterval(timer);
-  }, []);
+  }, [isStaff]);
 
   useEffect(() => {
     if (!selectedId) return undefined;
@@ -130,6 +151,73 @@ export default function TicketsPage() {
     await apiSend(`/tickets/${selectedId}/status`, "PUT", { status }).catch(() => {});
     loadThread(selectedId);
     loadTickets();
+  };
+
+  const assignTicketAction = async (action, extra = {}) => {
+    if (!selectedId || assignBusy) return;
+    setAssignBusy(true);
+    try {
+      const res = await apiSend(`/tickets/${selectedId}/assign`, "POST", { action, ...extra });
+      toast({ icon: "success", title: "Ticket Assignment Updated", text: res?.note || "Updated." });
+      await loadThread(selectedId);
+      loadTickets();
+    } catch (ex) {
+      toast({ icon: "error", title: "Assignment Failed", text: ex.message });
+    } finally {
+      setAssignBusy(false);
+    }
+  };
+
+  const deleteTicket = async () => {
+    if (!selectedId) return;
+    const ok = await swal({
+      icon: "warning",
+      title: `Delete Ticket #${selectedId}?`,
+      text: "This permanently deletes the ticket, messages, and attachments (recorded in audit log).",
+      confirmText: "Delete Permanently",
+      cancelText: "Cancel",
+    });
+    if (!ok) return;
+    try {
+      await apiSend(`/tickets/${selectedId}`, "DELETE");
+      toast({ icon: "success", title: "Ticket Deleted", text: `Ticket #${selectedId} removed.` });
+      setSelectedId(null);
+      setThread(null);
+      await loadTickets();
+    } catch (ex) {
+      toast({ icon: "error", title: "Delete Failed", text: ex.message });
+    }
+  };
+
+  const submitCommercialAction = async (e) => {
+    e.preventDefault();
+    if (!selectedId || !commModal || commBusy) return;
+    setCommBusy(true);
+    try {
+      const res = await apiSend(`/tickets/${selectedId}/commercial-action`, "POST", {
+        kind: commModal.kind,
+        title: commModal.title,
+        amount_major: commModal.amount_major,
+        currency: commModal.currency || "EUR",
+        tax_rate_bps: Math.round(Number(commModal.tax_pct || 0) * 100),
+        due_days: Number(commModal.due_days || 14),
+        billing_cycle: commModal.billing_cycle || "monthly",
+        note: commModal.note || "",
+        set_awaiting_payment: Boolean(commModal.set_awaiting_payment),
+      });
+      toast({
+        icon: "success",
+        title: commModal.kind === "invoice" ? `Invoice ${res.invoice_number} Sent` : `Quote ${res.quote_number} Sent`,
+        text: `Posted to ticket chat & emailed to participant (${res.total_formatted}).`,
+      });
+      setCommModal(null);
+      await loadThread(selectedId);
+      loadTickets();
+    } catch (ex) {
+      toast({ icon: "error", title: "Commercial Action Failed", text: ex.message });
+    } finally {
+      setCommBusy(false);
+    }
   };
 
   const fetchAttachmentBlob = async (att, mode = "preview") => {
@@ -303,14 +391,20 @@ export default function TicketsPage() {
                         {tk.priority && tk.priority !== "normal" && (
                           <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${pr.cls}`}>{pr.label}</span>
                         )}
-                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                          tk.status === "closed" ? "bg-slate-100 text-slate-600" :
-                          tk.status === "in_progress" ? "bg-sky-100 text-sky-700" : "bg-emerald-100 text-emerald-700"
-                        }`}>{tk.status}</span>
+                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${statusBadge(tk.status).cls}`}>
+                          {statusBadge(tk.status).label}
+                        </span>
                       </div>
                     </div>
                     <div className="font-semibold text-slate-800 truncate mt-1">{tk.subject}</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">{tk.category} · {tk.user_name}</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-1">
+                      <span>{tk.category} · {tk.user_name}</span>
+                      {tk.assigned_to_name && (
+                        <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+                          {tk.assigned_to_name}{Array.isArray(tk.assignees) && tk.assignees.length > 1 ? ` +${tk.assignees.length - 1}` : ""}
+                        </span>
+                      )}
+                    </div>
                   </button>
                 );
               })
@@ -341,14 +435,122 @@ export default function TicketsPage() {
                     {thread.ticket.asn ? `AS${thread.ticket.asn} · ` : "General · "}{thread.ticket.category} · {thread.ticket.user_email}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  {thread.ticket.status !== "closed" ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {isStaff ? (
+                    <>
+                      <select
+                        value={thread.ticket.status || "open"}
+                        onChange={(e) => setStatus(e.target.value)}
+                        aria-label="Ticket Workflow Status"
+                        className="h-7 rounded border border-slate-300 bg-white px-2 text-[11px] font-semibold text-slate-800"
+                      >
+                        {TICKET_STATUSES.map((st) => (
+                          <option key={st.id} value={st.id}>{st.label}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={assignBusy}
+                        onClick={() => assignTicketAction("claim")}
+                        className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                      >
+                        <UserCheck className="h-3 w-3" /> Claim
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCommModal({
+                            kind: "invoice",
+                            title: `IXP Service — ${thread.ticket.subject}`,
+                            amount_major: "99.00",
+                            currency: "EUR",
+                            tax_pct: "0",
+                            due_days: 14,
+                            billing_cycle: "monthly",
+                            note: "",
+                            set_awaiting_payment: true,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                      >
+                        <CreditCard className="h-3 w-3" /> Invoice / Quote
+                      </button>
+                      <button
+                        type="button"
+                        onClick={deleteTicket}
+                        title="Delete Ticket"
+                        className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100"
+                      >
+                        <Trash2 className="h-3 w-3" /> Delete
+                      </button>
+                    </>
+                  ) : thread.ticket.status !== "closed" ? (
                     <button type="button" onClick={() => setStatus("closed")} className="rounded border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50">Close Ticket</button>
                   ) : (
                     <button type="button" onClick={() => setStatus("open")} className="rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700">Reopen</button>
                   )}
                 </div>
               </div>
+
+              {/* Staff Multi-Assignee & Reassign Coordination Bar */}
+              {isStaff && (
+                <div className="border-b border-slate-200 bg-slate-50/70 px-5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span className="inline-flex items-center gap-1 font-semibold text-slate-600">
+                      <Users className="h-3.5 w-3.5 text-indigo-600" /> Assigned:
+                    </span>
+                    {Array.isArray(thread.ticket.assignees) && thread.ticket.assignees.length > 0 ? (
+                      thread.ticket.assignees.map((ag) => (
+                        <span key={`${ag.id}-${ag.name}`} className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-white px-2 py-0.5 font-semibold text-indigo-800">
+                          {ag.name}
+                          <button
+                            type="button"
+                            onClick={() => assignTicketAction("remove_collaborator", { user_id: ag.id, staff_name: ag.name })}
+                            className="text-slate-400 hover:text-red-600"
+                            title="Remove co-assignee"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-slate-400">Unassigned</span>
+                    )}
+                  </div>
+                  {staffList.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <select
+                        defaultValue=""
+                        onChange={(e) => {
+                          const uid = Number(e.target.value);
+                          e.target.value = "";
+                          if (uid) assignTicketAction("reassign", { user_id: uid });
+                        }}
+                        className="h-7 rounded border border-slate-200 bg-white px-2 text-[11px] text-slate-700"
+                      >
+                        <option value="">Reassign to...</option>
+                        {staffList.map((st) => (
+                          <option key={st.id} value={st.id}>{st.full_name} ({st.role})</option>
+                        ))}
+                      </select>
+                      <select
+                        defaultValue=""
+                        onChange={(e) => {
+                          const uid = Number(e.target.value);
+                          e.target.value = "";
+                          if (uid) assignTicketAction("add_collaborator", { user_id: uid });
+                        }}
+                        className="h-7 rounded border border-slate-200 bg-white px-2 text-[11px] text-slate-700"
+                      >
+                        <option value="">+ Add Co-Assignee...</option>
+                        {staffList.map((st) => (
+                          <option key={st.id} value={st.id}>{st.full_name} ({st.role})</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div ref={msgContainerRef} className="flex-1 overflow-y-auto p-5 space-y-3 max-h-[380px]">
                 {thread.messages.map((m) => {
@@ -537,6 +739,70 @@ export default function TicketsPage() {
               <button type="button" onClick={() => setShowNew(false)} className="rounded-md border border-slate-200 px-4 py-2 font-semibold">{t("btn.cancel")}</button>
               <button type="submit" disabled={creating} className="rounded-md bg-sky-600 px-4 py-2 font-semibold text-white hover:bg-sky-700 disabled:opacity-50">
                 {creating ? "Opening..." : "Open Ticket"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* In-Ticket Commercial Action Modal (Invoice or Custom Quote Link) */}
+      {commModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <form onSubmit={submitCommercialAction} className="w-full max-w-lg rounded-xl bg-white p-6 shadow-2xl space-y-4 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-900">Create Invoice or Custom Quote in Ticket #{selectedId}</h2>
+              <button type="button" onClick={() => setCommModal(null)} className="text-slate-400 hover:text-slate-700"><X className="h-4 w-4" /></button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Action Type</label>
+                <select value={commModal.kind} onChange={(e) => setCommModal((p) => ({ ...p, kind: e.target.value }))} className="w-full h-9 rounded-md border border-slate-200 px-2.5">
+                  <option value="invoice">Issue Invoice &amp; Payment Link</option>
+                  <option value="quote">Send Custom Quote Link</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Currency</label>
+                <select value={commModal.currency} onChange={(e) => setCommModal((p) => ({ ...p, currency: e.target.value }))} className="w-full h-9 rounded-md border border-slate-200 px-2.5 font-mono">
+                  <option value="EUR">EUR</option>
+                  <option value="USD">USD</option>
+                  <option value="TRY">TRY</option>
+                  <option value="GBP">GBP</option>
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">Service / Package Title *</label>
+                <input required value={commModal.title} onChange={(e) => setCommModal((p) => ({ ...p, title: e.target.value }))} className="w-full h-9 rounded-md border border-slate-200 px-3" />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Net Amount *</label>
+                <input required value={commModal.amount_major} onChange={(e) => setCommModal((p) => ({ ...p, amount_major: e.target.value }))} placeholder="99.00" className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono" />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Tax (%)</label>
+                  <input value={commModal.tax_pct} onChange={(e) => setCommModal((p) => ({ ...p, tax_pct: e.target.value }))} className="w-full h-9 rounded-md border border-slate-200 px-2.5 font-mono" />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Due / Valid Days</label>
+                  <input type="number" min={1} max={180} value={commModal.due_days} onChange={(e) => setCommModal((p) => ({ ...p, due_days: Number(e.target.value) }))} className="w-full h-9 rounded-md border border-slate-200 px-2.5 font-mono" />
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">Note (optional)</label>
+                <textarea rows={2} value={commModal.note} onChange={(e) => setCommModal((p) => ({ ...p, note: e.target.value }))} placeholder="Payment instructions or commercial terms..." className="w-full rounded-md border border-slate-200 p-2.5" />
+              </div>
+            </div>
+            {commModal.kind === "invoice" && (
+              <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                <input type="checkbox" checked={Boolean(commModal.set_awaiting_payment)} onChange={(e) => setCommModal((p) => ({ ...p, set_awaiting_payment: e.target.checked }))} className="rounded border-slate-300" />
+                <span>Automatically set ticket status to Awaiting Payment</span>
+              </label>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setCommModal(null)} className="rounded-md border border-slate-200 px-4 py-2 font-semibold">{t("btn.cancel")}</button>
+              <button type="submit" disabled={commBusy} className="rounded-md bg-emerald-700 px-4 py-2 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">
+                {commBusy ? "Sending..." : commModal.kind === "invoice" ? "Issue Invoice & Post Link" : "Send Quote & Post Link"}
               </button>
             </div>
           </form>

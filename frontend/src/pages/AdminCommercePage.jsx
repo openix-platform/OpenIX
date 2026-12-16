@@ -106,11 +106,13 @@ const MCP_SCOPES = [
   { id: "logs_read", label: "logs_read", desc: "Read system audit & MCP access logs" },
   { id: "server_read", label: "server_read", desc: "List managed IX servers & run read-only diagnostics" },
   { id: "server_write", label: "server_write", desc: "Execute authorized management commands over SSH" },
+  { id: "collab_read", label: "collab_read", desc: "Read shared MCP data pool, peer aliases & agent bus" },
+  { id: "collab_write", label: "collab_write", desc: "Write shared MCP pool, post on agent bus & acquire locks" },
   { id: "approved_action", label: "approved_action", desc: "Propose router templates & isolated branch diffs" },
 ];
 const READ_ONLY_SCOPE_IDS = new Set([
   "port_read", "test_read", "ticket_read", "billing_read",
-  "members_read", "commerce_read", "ai_read", "logs_read", "server_read",
+  "members_read", "commerce_read", "ai_read", "logs_read", "server_read", "collab_read",
 ]);
 const DEFAULT_READ_ONLY_SCOPE_LIST = Array.from(READ_ONLY_SCOPE_IDS);
 const ALL_SCOPE_LIST = MCP_SCOPES.map((s) => s.id);
@@ -399,6 +401,7 @@ export default function AdminCommercePage() {
   const [editingIdentityId, setEditingIdentityId] = useState(null);
   const [identityForm, setIdentityForm] = useState({
     name: "",
+    agent_alias: "",
     mode: "read_only",
     scopes: [...DEFAULT_READ_ONLY_SCOPE_LIST],
     allowed_pops: "",
@@ -410,6 +413,9 @@ export default function AdminCommercePage() {
   const [mcpServers, setMcpServers] = useState([]);
   const [mcpSwitches, setMcpSwitches] = useState([]);
   const [serverModal, setServerModal] = useState(null);
+  const [mcpCollab, setMcpCollab] = useState({ agents: [], memory: [], messages: [], locks: [] });
+  const [collabMsgForm, setCollabMsgForm] = useState({ to_alias: "all", channel: "general", subject: "", body: "" });
+  const [collabMemForm, setCollabMemForm] = useState({ namespace: "ops", key: "", summary: "", value_text: "" });
   const [heartbeatModal, setHeartbeatModal] = useState(false);
   const [heartbeatToken, setHeartbeatToken] = useState("");
 
@@ -545,13 +551,14 @@ export default function AdminCommercePage() {
             setWorkspaceData((prev) => ({ ...prev, subscriptions: wsRes.subscriptions }));
           }
         } else if (tab === "mcp") {
-          const [hRes, idRes, profRes, dbgRes, audRes, srvRes] = await Promise.all([
+          const [hRes, idRes, profRes, dbgRes, audRes, srvRes, colRes] = await Promise.all([
             apiGet(`/admin/mcp-v2/health?tenant_id=${tid}`),
             apiGet(`/admin/mcp-v2/identities?tenant_id=${tid}`),
             apiGet("/admin/mcp-v2/profiles"),
             apiGet("/admin/mcp-v2/debug"),
             apiGet(`/admin/mcp-v2/audit?tenant_id=${tid}&limit=80`),
             apiGet(`/admin/mcp-v2/servers?tenant_id=${tid}`).catch(() => ({ servers: [], switches: [] })),
+            apiGet(`/admin/mcp-v2/collab?tenant_id=${tid}`).catch(() => ({ agents: [], memory: [], messages: [], locks: [] })),
           ]);
           setMcpHealth(hRes);
           setMcpIdentities(Array.isArray(idRes?.identities) ? idRes.identities : []);
@@ -560,6 +567,12 @@ export default function AdminCommercePage() {
           setMcpAudit(Array.isArray(audRes?.audit) ? audRes.audit : []);
           setMcpServers(Array.isArray(srvRes?.servers) ? srvRes.servers : []);
           setMcpSwitches(Array.isArray(srvRes?.switches) ? srvRes.switches : []);
+          setMcpCollab({
+            agents: Array.isArray(colRes?.agents) ? colRes.agents : [],
+            memory: Array.isArray(colRes?.memory) ? colRes.memory : [],
+            messages: Array.isArray(colRes?.messages) ? colRes.messages : [],
+            locks: Array.isArray(colRes?.locks) ? colRes.locks : [],
+          });
         }
       } catch (err) {
         toast({ icon: "error", title: "Failed to load tab data", text: err.message });
@@ -1334,6 +1347,7 @@ export default function AdminCommercePage() {
       if (editingIdentityId) {
         await apiSend(`/admin/mcp-v2/identities/${editingIdentityId}`, "PUT", {
           name: identityForm.name,
+          agent_alias: identityForm.agent_alias,
           mode: identityForm.mode,
           scopes,
           allowed_pops: pops,
@@ -1347,6 +1361,7 @@ export default function AdminCommercePage() {
         const res = await apiSend("/admin/mcp-v2/identities", "POST", {
           tenant_id: selectedTenantId,
           name: identityForm.name,
+          agent_alias: identityForm.agent_alias,
           mode: identityForm.mode,
           scopes,
           allowed_pops: pops,
@@ -1366,6 +1381,7 @@ export default function AdminCommercePage() {
       setEditingIdentityId(null);
       setIdentityForm({
         name: "",
+        agent_alias: "",
         mode: "read_only",
         scopes: [...DEFAULT_READ_ONLY_SCOPE_LIST],
         allowed_pops: "",
@@ -1377,6 +1393,74 @@ export default function AdminCommercePage() {
       await loadTabData("mcp", selectedTenantId);
     } catch (err) {
       toast({ icon: "error", title: editingIdentityId ? "Update Identity Failed" : "Create Identity Failed", text: err.message });
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleCollabPostMessage = async (e) => {
+    e.preventDefault();
+    if (!collabMsgForm.body.trim()) return;
+    setBusyAction("collab_msg");
+    try {
+      await apiSend("/admin/mcp-v2/collab/message", "POST", {
+        tenant_id: selectedTenantId,
+        to_alias: collabMsgForm.to_alias || "all",
+        channel: collabMsgForm.channel || "general",
+        subject: collabMsgForm.subject || "",
+        body: collabMsgForm.body,
+      });
+      setCollabMsgForm((p) => ({ ...p, subject: "", body: "" }));
+      toast({ icon: "success", title: "Message Dispatched to MCP Agents", text: `Target: ${collabMsgForm.to_alias || "all"}` });
+      await loadTabData("mcp", selectedTenantId);
+    } catch (err) {
+      toast({ icon: "error", title: "Broadcast Failed", text: err.message });
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleCollabSaveMemory = async (e) => {
+    e.preventDefault();
+    if (!collabMemForm.key.trim()) return;
+    setBusyAction("collab_mem");
+    try {
+      let parsedVal = { note: collabMemForm.value_text };
+      try {
+        if (collabMemForm.value_text.trim().startsWith("{") || collabMemForm.value_text.trim().startsWith("[")) {
+          parsedVal = JSON.parse(collabMemForm.value_text);
+        }
+      } catch {}
+      await apiSend("/admin/mcp-v2/collab/memory", "POST", {
+        tenant_id: selectedTenantId,
+        namespace: collabMemForm.namespace || "ops",
+        key: collabMemForm.key.trim(),
+        summary: collabMemForm.summary.trim(),
+        value: parsedVal,
+        action: "upsert",
+      });
+      setCollabMemForm({ namespace: "ops", key: "", summary: "", value_text: "" });
+      toast({ icon: "success", title: "Shared Context Saved", text: "All connected MCP agents can now read this entry." });
+      await loadTabData("mcp", selectedTenantId);
+    } catch (err) {
+      toast({ icon: "error", title: "Save Shared Context Failed", text: err.message });
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleCollabDeleteMemory = async (entry) => {
+    setBusyAction(`del_mem_${entry.id}`);
+    try {
+      await apiSend("/admin/mcp-v2/collab/memory", "POST", {
+        tenant_id: selectedTenantId,
+        namespace: entry.namespace,
+        key: entry.key,
+        action: "delete",
+      });
+      await loadTabData("mcp", selectedTenantId);
+    } catch (err) {
+      toast({ icon: "error", title: "Delete Entry Failed", text: err.message });
     } finally {
       setBusyAction("");
     }
@@ -3788,7 +3872,14 @@ export default function AdminCommercePage() {
                       return (
                         <tr key={id.id} className="hover:bg-slate-50/70">
                           <td className="px-4 py-3">
-                            <div className="font-bold text-slate-900">{id.name}</div>
+                            <div className="font-bold text-slate-900 flex flex-wrap items-center gap-1.5">
+                              <span>{id.name}</span>
+                              {id.agent_alias && (
+                                <span className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-indigo-700">
+                                  @{id.agent_alias}
+                                </span>
+                              )}
+                            </div>
                             <div className="font-mono text-[11px] text-slate-500">{id.token_prefix}... · {id.rate_limit_per_min}/min</div>
                           </td>
                           <td className="px-4 py-3">
@@ -3823,6 +3914,7 @@ export default function AdminCommercePage() {
                                     setEditingIdentityId(id.id);
                                     setIdentityForm({
                                       name: id.name || "",
+                                      agent_alias: id.agent_alias || "",
                                       mode: id.mode || "read_only",
                                       scopes: Array.isArray(id.scopes) && id.scopes.length ? id.scopes : [...DEFAULT_READ_ONLY_SCOPE_LIST],
                                       allowed_pops: (id.allowed_pops || []).join(", "),
@@ -3996,6 +4088,91 @@ export default function AdminCommercePage() {
                   )}
                 </tbody>
               </table>
+            </div>
+          </div>
+
+          {/* Multi-MCP Shared Operational Data Pool & Inter-Agent Coordination Hub */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Layers className="h-4 w-4 text-indigo-600" />
+                  Multi-MCP Shared Data Pool &amp; Inter-Agent Bus ({mcpCollab.agents.length} Agents · {mcpCollab.memory.length} Shared Keys · {mcpCollab.locks.length} Active Locks)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Multiple MCP agents (Antigravity, Codex, Claude Code, DeepSeek, NVIDIA, Ollama) receive automatic or manual callsigns (<code className="font-mono">@alias</code>), read/write the same operational pool, coordinate over the message bus, and use atomic locks to prevent collisions.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Shared Operational Data Pool */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="text-xs font-bold text-slate-900">Shared Operational Data Pool ({mcpCollab.memory.length})</div>
+                <form onSubmit={handleCollabSaveMemory} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input value={collabMemForm.namespace} onChange={(e) => setCollabMemForm((p) => ({ ...p, namespace: e.target.value }))} placeholder="Namespace (ops)" className={`${INPUT_CLS} font-mono`} />
+                  <input required value={collabMemForm.key} onChange={(e) => setCollabMemForm((p) => ({ ...p, key: e.target.value }))} placeholder="Key (e.g. bgp_plan)" className={`${INPUT_CLS} font-mono sm:col-span-2`} />
+                  <input value={collabMemForm.summary} onChange={(e) => setCollabMemForm((p) => ({ ...p, summary: e.target.value }))} placeholder="Summary / context note" className={`${INPUT_CLS} sm:col-span-3`} />
+                  <input value={collabMemForm.value_text} onChange={(e) => setCollabMemForm((p) => ({ ...p, value_text: e.target.value }))} placeholder='JSON or text value (e.g. {"owner":"Codex-Ops"})' className={`${INPUT_CLS} font-mono sm:col-span-2`} />
+                  <button type="submit" disabled={busyAction === "collab_mem"} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700">
+                    Save to Pool
+                  </button>
+                </form>
+                <div className="space-y-2 max-h-56 overflow-y-auto">
+                  {mcpCollab.memory.length === 0 ? (
+                    <div className="text-[11px] text-slate-500 py-3 text-center">No shared context entries yet. Agents can write via <code className="font-mono">shared_context_write</code>.</div>
+                  ) : (
+                    mcpCollab.memory.map((mem) => (
+                      <div key={mem.id} className="rounded-lg border border-slate-200 bg-white p-2.5 text-[11px] flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-mono font-bold text-slate-900 break-all">
+                            {mem.namespace}/{mem.key} <span className="text-indigo-600 font-normal">v{mem.version} · @{mem.updated_by_alias}</span>
+                          </div>
+                          {mem.summary && <div className="text-slate-600 mt-0.5">{mem.summary}</div>}
+                          <pre className="text-[10px] font-mono text-slate-500 mt-1 whitespace-pre-wrap break-all">{JSON.stringify(mem.value)}</pre>
+                        </div>
+                        <button type="button" onClick={() => handleCollabDeleteMemory(mem)} className="text-red-600 hover:text-red-800 shrink-0">
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* Inter-MCP Agent Message Bus */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="text-xs font-bold text-slate-900">Inter-Agent Coordination Bus ({mcpCollab.messages.length})</div>
+                <form onSubmit={handleCollabPostMessage} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <select value={collabMsgForm.to_alias} onChange={(e) => setCollabMsgForm((p) => ({ ...p, to_alias: e.target.value }))} className={INPUT_CLS}>
+                    <option value="all">Broadcast (@all)</option>
+                    {mcpCollab.agents.map((ag) => (
+                      <option key={ag.id} value={ag.agent_alias}>@{ag.agent_alias}</option>
+                    ))}
+                  </select>
+                  <input value={collabMsgForm.subject} onChange={(e) => setCollabMsgForm((p) => ({ ...p, subject: e.target.value }))} placeholder="Subject (optional)" className={`${INPUT_CLS} sm:col-span-2`} />
+                  <input required value={collabMsgForm.body} onChange={(e) => setCollabMsgForm((p) => ({ ...p, body: e.target.value }))} placeholder="Send directive or handoff note to peer MCP agents..." className={`${INPUT_CLS} sm:col-span-2`} />
+                  <button type="submit" disabled={busyAction === "collab_msg"} className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800">
+                    Post to Bus
+                  </button>
+                </form>
+                <div className="space-y-2 max-h-56 overflow-y-auto">
+                  {mcpCollab.messages.length === 0 ? (
+                    <div className="text-[11px] text-slate-500 py-3 text-center">No inter-agent messages yet. Agents communicate via <code className="font-mono">agent_bus_post</code> / <code className="font-mono">agent_bus_read</code>.</div>
+                  ) : (
+                    mcpCollab.messages.map((m) => (
+                      <div key={m.id} className="rounded-lg border border-slate-200 bg-white p-2.5 text-[11px]">
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                          <span className="font-mono font-bold text-slate-900">@{m.from_alias} → @{m.to_alias}</span>
+                          <span className="font-mono text-[10px] text-slate-400">{String(m.created_at || "").slice(0, 19)}</span>
+                        </div>
+                        {m.subject && <div className="font-semibold text-slate-800 mt-0.5">{m.subject}</div>}
+                        <div className="text-slate-600 mt-0.5 whitespace-pre-wrap break-words">{m.body}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
             </div>
           </div>
 
@@ -4846,7 +5023,7 @@ export default function AdminCommercePage() {
           onClose={() => { setShowCreateIdentity(false); setEditingIdentityId(null); }}
         >
           <form onSubmit={handleCreateIdentity} className="space-y-3.5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className={LABEL_CLS}>Identity Name</label>
                 <input
@@ -4856,6 +5033,15 @@ export default function AdminCommercePage() {
                   onChange={(e) => setIdentityForm((p) => ({ ...p, name: e.target.value }))}
                   placeholder="e.g. codex-full-ops"
                   className={INPUT_CLS}
+                />
+              </div>
+              <div>
+                <label className={LABEL_CLS}>Agent Alias (Manual or Blank = Auto)</label>
+                <input
+                  value={identityForm.agent_alias}
+                  onChange={(e) => setIdentityForm((p) => ({ ...p, agent_alias: e.target.value }))}
+                  placeholder="e.g. Codex-Ops (auto if empty)"
+                  className={`${INPUT_CLS} font-mono`}
                 />
               </div>
               <div>
@@ -4879,7 +5065,7 @@ export default function AdminCommercePage() {
                 >
                   <option value="read_only">read_only (Default Safe Diagnostics)</option>
                   <option value="scoped_write">scoped_write (Granular Write Scopes)</option>
-                  <option value="full_admin">full_admin (Full 22-Tool Management)</option>
+                  <option value="full_admin">full_admin (Full 29-Tool Management)</option>
                 </select>
               </div>
             </div>

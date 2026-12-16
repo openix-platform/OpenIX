@@ -45,8 +45,8 @@ COMMERCE_DISABLED_PAYLOAD: dict[str, Any] = {
 
 PRODUCT_TYPES = ("ix_port", "ix_vlan", "capacity_upgrade", "ip_transit")
 ACCESS_TYPES = ("physical_port", "existing_access_vlan", "lag_upgrade", "transit_hand_off")
-PRICING_MODELS = ("fixed", "quote", "free", "trial")
-BILLING_CYCLES = ("monthly", "quarterly", "annual", "one_time")
+PRICING_MODELS = ("fixed", "quote", "free", "lifetime_free", "trial")
+BILLING_CYCLES = ("monthly", "quarterly", "annual", "one_time", "lifetime_free")
 TRIAL_POST_POLICIES = ("suspend", "notify_only", "cancel")
 QUOTE_STATUSES = ("draft", "sent", "accepted", "rejected", "expired", "converted")
 ORDER_STATUSES = (

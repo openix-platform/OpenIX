@@ -43,6 +43,9 @@ from mcp_v2_admin_tools import (
     ensure_managed_servers_schema,
     serialize_managed_server,
     test_managed_server_connection,
+    tool_assign_ticket,
+    tool_create_ticket_invoice_or_quote,
+    tool_delete_ticket,
     tool_get_admin_dashboard,
     tool_get_network_health,
     tool_get_system_logs,
@@ -59,6 +62,19 @@ from mcp_v2_admin_tools import (
     tool_reply_ticket,
     tool_run_managed_server_cmd,
     tool_update_ticket_status,
+)
+from mcp_v2_collab import (
+    ensure_mcp_collab_schema,
+    generate_auto_alias,
+    resolve_identity_alias,
+    sanitize_agent_alias,
+    tool_agent_bus_post,
+    tool_agent_bus_read,
+    tool_list_active_mcp_agents,
+    tool_register_agent_alias,
+    tool_shared_context_read,
+    tool_shared_context_write,
+    tool_shared_lock,
 )
 from notifier import emit_notification
 from payment_providers import encrypt_secrets
@@ -80,6 +96,8 @@ VALID_SCOPES = {
     "logs_read",
     "server_read",
     "server_write",
+    "collab_read",
+    "collab_write",
     "approved_action",
     "full_admin",
 }
@@ -93,6 +111,7 @@ DEFAULT_READ_ONLY_SCOPES = [
     "ai_read",
     "logs_read",
     "server_read",
+    "collab_read",
 ]
 ALL_ADMIN_SCOPES = sorted(VALID_SCOPES)
 
@@ -439,6 +458,7 @@ def ensure_mcp_v2_schema(conn: Optional[sqlite3.Connection] = None) -> None:
         )
 
         ensure_managed_servers_schema(conn)
+        ensure_mcp_collab_schema(conn)
 
         # Opt-in defaults (both strictly OFF by default)
         for key, val in (
@@ -1282,6 +1302,7 @@ class McpV2SettingsBody(BaseModel):
 class CreateIdentityBody(BaseModel):
     tenant_id: int = 1
     name: str = Field(..., min_length=2, max_length=120)
+    agent_alias: str = ""  # Optional manual callsign; leave empty for automatic unique callsign
     mode: str = "read_only"  # default strictly read_only
     scopes: list[str] = Field(default_factory=lambda: list(DEFAULT_READ_ONLY_SCOPES))
     allowed_pops: list[str] = Field(default_factory=list)
@@ -1293,6 +1314,7 @@ class CreateIdentityBody(BaseModel):
 
 class UpdateIdentityBody(BaseModel):
     name: Optional[str] = None
+    agent_alias: Optional[str] = None
     mode: Optional[str] = None
     scopes: Optional[list[str]] = None
     allowed_pops: Optional[list[str]] = None
@@ -1300,6 +1322,24 @@ class UpdateIdentityBody(BaseModel):
     ip_allowlist: Optional[list[str]] = None
     rate_limit_per_min: Optional[int] = Field(default=None, ge=1, le=600)
     require_tls: Optional[bool] = None
+
+
+class AdminCollabMemoryBody(BaseModel):
+    tenant_id: int = 1
+    namespace: str = "ops"
+    key: str = Field(..., min_length=1, max_length=120)
+    value: Any = Field(default_factory=dict)
+    summary: str = ""
+    ttl_seconds: int = 0
+    action: str = "upsert"  # upsert | delete
+
+
+class AdminCollabMessageBody(BaseModel):
+    tenant_id: int = 1
+    channel: str = "general"
+    to_alias: str = "all"
+    subject: str = ""
+    body: str = Field(..., min_length=1, max_length=4000)
 
 
 class ManagedServerBody(BaseModel):
@@ -1426,7 +1466,7 @@ def build_mcp_v2_router(require_user, require_admin) -> APIRouter:
             if mode == "read_only":
                 cleaned_scopes = [
                     s for s in cleaned_scopes
-                    if s not in ("approved_action", "ticket_write", "members_write", "commerce_write", "ai_write", "server_write")
+                    if s not in ("approved_action", "ticket_write", "members_write", "commerce_write", "ai_write", "server_write", "collab_write")
                 ]
             if not cleaned_scopes:
                 cleaned_scopes = list(DEFAULT_READ_ONLY_SCOPES)
@@ -1439,15 +1479,20 @@ def build_mcp_v2_router(require_user, require_admin) -> APIRouter:
         conn = get_conn()
         try:
             ensure_mcp_v2_schema(conn)
+            req_alias = sanitize_agent_alias(body.agent_alias or "")
+            alias_mode = "manual" if req_alias else "auto"
+            final_alias = req_alias or generate_auto_alias(body.name.strip())
             cur = conn.execute(
                 """INSERT INTO mcp_service_identities (
-                       tenant_id, name, token_hash, token_prefix, mode, scopes_json,
+                       tenant_id, name, agent_alias, agent_alias_mode, token_hash, token_prefix, mode, scopes_json,
                        allowed_pops_json, allowed_asns_json, ip_allowlist_json,
                        rate_limit_per_min, is_active, require_tls, created_at
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)""",
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)""",
                 (
                     body.tenant_id,
                     body.name.strip(),
+                    final_alias,
+                    alias_mode,
                     thash,
                     prefix,
                     mode,
@@ -1469,13 +1514,15 @@ def build_mcp_v2_router(require_user, require_admin) -> APIRouter:
                 "mcp_v2_identity_create",
                 "mcp_service_identities",
                 iid,
-                f"Created identity '{body.name}' mode={mode} cidrs={validated_cidrs} scopes={cleaned_scopes}",
+                f"Created identity '{body.name}' alias='{final_alias}' ({alias_mode}) mode={mode} cidrs={validated_cidrs} scopes={cleaned_scopes}",
                 request.client.host if request.client else "",
             )
             return {
                 "ok": True,
                 "identity_id": iid,
                 "name": body.name.strip(),
+                "agent_alias": final_alias,
+                "agent_alias_mode": alias_mode,
                 "mode": mode,
                 "scopes": cleaned_scopes,
                 "ip_allowlist": validated_cidrs,
@@ -1507,7 +1554,7 @@ def build_mcp_v2_router(require_user, require_admin) -> APIRouter:
                 if mode == "read_only":
                     cleaned_scopes = [
                         s for s in cleaned_scopes
-                        if s not in ("approved_action", "ticket_write", "members_write", "commerce_write", "ai_write", "server_write")
+                        if s not in ("approved_action", "ticket_write", "members_write", "commerce_write", "ai_write", "server_write", "collab_write")
                     ]
                 if not cleaned_scopes:
                     cleaned_scopes = list(DEFAULT_READ_ONLY_SCOPES)
@@ -1516,6 +1563,18 @@ def build_mcp_v2_router(require_user, require_admin) -> APIRouter:
             validated_cidrs = _validate_mandatory_cidrs(raw_cidrs)
 
             new_name = (body.name or cur_d["name"]).strip()
+            if body.agent_alias is not None:
+                cleaned_alias = sanitize_agent_alias(body.agent_alias)
+                if cleaned_alias:
+                    new_alias = cleaned_alias
+                    new_alias_mode = "manual"
+                else:
+                    new_alias = generate_auto_alias(new_name, identity_id)
+                    new_alias_mode = "auto"
+            else:
+                new_alias = cur_d.get("agent_alias") or generate_auto_alias(new_name, identity_id)
+                new_alias_mode = cur_d.get("agent_alias_mode") or "auto"
+
             new_pops = [p.strip() for p in body.allowed_pops if p.strip()] if body.allowed_pops is not None else _jloads(cur_d["allowed_pops_json"], [])
             new_asns = [int(a) for a in body.allowed_asns if int(a) > 0] if body.allowed_asns is not None else _jloads(cur_d["allowed_asns_json"], [])
             new_rl = body.rate_limit_per_min if body.rate_limit_per_min is not None else int(cur_d["rate_limit_per_min"] or 60)
@@ -1523,10 +1582,10 @@ def build_mcp_v2_router(require_user, require_admin) -> APIRouter:
 
             conn.execute(
                 """UPDATE mcp_service_identities
-                   SET name=?, mode=?, scopes_json=?, allowed_pops_json=?, allowed_asns_json=?,
+                   SET name=?, agent_alias=?, agent_alias_mode=?, mode=?, scopes_json=?, allowed_pops_json=?, allowed_asns_json=?,
                        ip_allowlist_json=?, rate_limit_per_min=?, require_tls=?
                    WHERE id=?""",
-                (new_name, mode, _jdumps(cleaned_scopes), _jdumps(new_pops), _jdumps(new_asns), _jdumps(validated_cidrs), new_rl, new_tls, identity_id),
+                (new_name, new_alias, new_alias_mode, mode, _jdumps(cleaned_scopes), _jdumps(new_pops), _jdumps(new_asns), _jdumps(validated_cidrs), new_rl, new_tls, identity_id),
             )
             conn.commit()
             record_audit(
@@ -1536,10 +1595,130 @@ def build_mcp_v2_router(require_user, require_admin) -> APIRouter:
                 "mcp_v2_identity_update",
                 "mcp_service_identities",
                 identity_id,
-                f"Updated identity '{new_name}' mode={mode} cidrs={validated_cidrs}",
+                f"Updated identity '{new_name}' alias='{new_alias}' ({new_alias_mode}) mode={mode} cidrs={validated_cidrs}",
                 request.client.host if request.client else "",
             )
-            return {"ok": True, "identity_id": identity_id, "name": new_name, "mode": mode, "scopes": cleaned_scopes, "ip_allowlist": validated_cidrs}
+            return {"ok": True, "identity_id": identity_id, "name": new_name, "agent_alias": new_alias, "agent_alias_mode": new_alias_mode, "mode": mode, "scopes": cleaned_scopes, "ip_allowlist": validated_cidrs}
+        finally:
+            conn.close()
+
+    # --- Multi-MCP Shared Context Pool & Inter-Agent Bus (Admin Views) ---
+    @r.get("/admin/mcp-v2/collab")
+    def admin_get_mcp_collab_hub(tenant_id: int = Query(default=1), admin=Depends(require_admin)):
+        conn = get_conn()
+        try:
+            ensure_mcp_v2_schema(conn)
+            now_iso = _utc_iso()
+            conn.execute("DELETE FROM mcp_shared_locks WHERE tenant_id=? AND expires_at <= ?", (tenant_id, now_iso))
+            conn.execute("DELETE FROM mcp_shared_memory WHERE tenant_id=? AND ttl_expires_at IS NOT NULL AND ttl_expires_at != '' AND ttl_expires_at <= ?", (tenant_id, now_iso))
+            conn.commit()
+
+            agents = [
+                {
+                    "id": r["id"],
+                    "name": r["name"],
+                    "agent_alias": r["agent_alias"] or r["name"],
+                    "agent_alias_mode": r["agent_alias_mode"] or "auto",
+                    "mode": r["mode"],
+                    "last_heartbeat_at": r["last_heartbeat_at"],
+                }
+                for r in conn.execute(
+                    "SELECT id, name, agent_alias, agent_alias_mode, mode, last_heartbeat_at FROM mcp_service_identities WHERE tenant_id=? AND is_active=1 ORDER BY id ASC",
+                    (tenant_id,),
+                ).fetchall()
+            ]
+            memory = []
+            for r in conn.execute(
+                "SELECT * FROM mcp_shared_memory WHERE tenant_id=? ORDER BY updated_at DESC LIMIT 80",
+                (tenant_id,),
+            ).fetchall():
+                d = dict(r)
+                d["value"] = _jloads(d.pop("value_json", "{}"), {})
+                memory.append(d)
+            messages = []
+            for r in conn.execute(
+                "SELECT * FROM mcp_agent_messages WHERE tenant_id=? ORDER BY id DESC LIMIT 60",
+                (tenant_id,),
+            ).fetchall():
+                d = dict(r)
+                d["payload"] = _jloads(d.pop("payload_json", "{}"), {})
+                d["ack_by"] = _jloads(d.pop("ack_by_json", "[]"), [])
+                messages.append(d)
+            locks = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM mcp_shared_locks WHERE tenant_id=? ORDER BY expires_at ASC",
+                    (tenant_id,),
+                ).fetchall()
+            ]
+            return {"ok": True, "agents": agents, "memory": memory, "messages": messages, "locks": locks}
+        finally:
+            conn.close()
+
+    @r.post("/admin/mcp-v2/collab/memory")
+    def admin_upsert_collab_memory(body: AdminCollabMemoryBody, admin=Depends(require_admin)):
+        conn = get_conn()
+        try:
+            ensure_mcp_v2_schema(conn)
+            pseudo_ident = {
+                "id": 0,
+                "tenant_id": body.tenant_id,
+                "name": "Admin-NOC",
+                "agent_alias": f"Admin-NOC",
+                "mode": "full_admin",
+                "scopes": list(ALL_ADMIN_SCOPES),
+            }
+            return tool_shared_context_write(
+                conn,
+                pseudo_ident,
+                {
+                    "action": body.action,
+                    "namespace": body.namespace,
+                    "key": body.key,
+                    "value": body.value,
+                    "summary": body.summary,
+                    "ttl_seconds": body.ttl_seconds,
+                },
+                redact_sensitive_payload,
+            )
+        finally:
+            conn.close()
+
+    @r.post("/admin/mcp-v2/collab/message")
+    def admin_post_collab_message(body: AdminCollabMessageBody, admin=Depends(require_admin)):
+        conn = get_conn()
+        try:
+            ensure_mcp_v2_schema(conn)
+            pseudo_ident = {
+                "id": 0,
+                "tenant_id": body.tenant_id,
+                "name": "Admin-NOC",
+                "agent_alias": "Admin-NOC",
+                "mode": "full_admin",
+                "scopes": list(ALL_ADMIN_SCOPES),
+            }
+            return tool_agent_bus_post(
+                conn,
+                pseudo_ident,
+                {
+                    "channel": body.channel,
+                    "to_alias": body.to_alias,
+                    "subject": body.subject,
+                    "body": body.body,
+                },
+                redact_sensitive_payload,
+            )
+        finally:
+            conn.close()
+
+    @r.delete("/admin/mcp-v2/collab/locks/{lock_id}")
+    def admin_release_collab_lock(lock_id: int, admin=Depends(require_admin)):
+        conn = get_conn()
+        try:
+            ensure_mcp_v2_schema(conn)
+            conn.execute("DELETE FROM mcp_shared_locks WHERE id=?", (lock_id,))
+            conn.commit()
+            return {"ok": True, "released_lock_id": lock_id}
         finally:
             conn.close()
 
@@ -2032,12 +2211,14 @@ def build_mcp_v2_router(require_user, require_admin) -> APIRouter:
             params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
 
             if method == "initialize":
+                resolved_alias = resolve_identity_alias(conn, ident)
                 result = {
                     "protocolVersion": "2024-11-05",
-                    "serverInfo": {"name": "openix-mcp-v2", "version": "2.0.0"},
+                    "serverInfo": {"name": "openix-mcp-v2", "version": "2.1.0"},
                     "capabilities": {"tools": {}},
                     "identity": {
                         "name": ident["name"],
+                        "agent_alias": resolved_alias,
                         "tenant_id": ident["tenant_id"],
                         "mode": ident["mode"],
                         "scopes": ident["scopes"],
@@ -2093,20 +2274,73 @@ def build_mcp_v2_router(require_user, require_admin) -> APIRouter:
                     },
                     {
                         "name": "reply_ticket",
-                        "description": "Post an official NOC/Admin reply to a support ticket and notify the participant (requires ticket_write or full_admin).",
+                        "description": "Post an official NOC/Admin reply to a support ticket under a selected staff account (staff_user_id / staff_name) or agent alias, and notify the participant (requires ticket_write or full_admin).",
                         "inputSchema": {
                             "type": "object",
-                            "properties": {"ticket_id": {"type": "integer"}, "body": {"type": "string"}, "status": {"type": "string"}, "sender_name": {"type": "string"}},
+                            "properties": {
+                                "ticket_id": {"type": "integer"},
+                                "body": {"type": "string"},
+                                "status": {"type": "string"},
+                                "staff_user_id": {"type": "integer"},
+                                "staff_name": {"type": "string"},
+                                "sender_name": {"type": "string"},
+                            },
                             "required": ["ticket_id", "body"],
                         },
                     },
                     {
                         "name": "update_ticket_status",
-                        "description": "Update a support ticket's status (open/pending/in_progress/resolved/closed) or priority (requires ticket_write or full_admin).",
+                        "description": "Update a support ticket's workflow status (open/pending/in_progress/provisioning/awaiting_payment/awaiting_customer/resolved/closed) or priority (requires ticket_write or full_admin).",
                         "inputSchema": {
                             "type": "object",
                             "properties": {"ticket_id": {"type": "integer"}, "status": {"type": "string"}, "priority": {"type": "string"}},
                             "required": ["ticket_id"],
+                        },
+                    },
+                    {
+                        "name": "delete_ticket",
+                        "description": "Permanently delete a support ticket and its attachments with immutable audit logging (requires ticket_write or full_admin).",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {"ticket_id": {"type": "integer"}},
+                            "required": ["ticket_id"],
+                        },
+                    },
+                    {
+                        "name": "assign_ticket",
+                        "description": "Claim, reassign, add/remove multi-staff co-assignees (collaborators), or unassign a support ticket (requires ticket_write or full_admin).",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "ticket_id": {"type": "integer"},
+                                "action": {"type": "string", "enum": ["claim", "reassign", "add_collaborator", "remove_collaborator", "set_collaborators", "unassign"]},
+                                "user_id": {"type": "integer"},
+                                "staff_name": {"type": "string"},
+                                "collaborator_ids": {"type": "array", "items": {"type": "integer"}},
+                            },
+                            "required": ["ticket_id", "action"],
+                        },
+                    },
+                    {
+                        "name": "create_ticket_invoice_or_quote",
+                        "description": "Create a real Invoice (with online payment/PDF link & active payment channels) or Custom Quote directly inside a support ticket and email the participant.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "ticket_id": {"type": "integer"},
+                                "kind": {"type": "string", "enum": ["invoice", "quote"]},
+                                "title": {"type": "string"},
+                                "amount_major": {"type": "string"},
+                                "amount_minor": {"type": "integer"},
+                                "currency": {"type": "string"},
+                                "tax_rate_bps": {"type": "integer"},
+                                "due_days": {"type": "integer"},
+                                "billing_cycle": {"type": "string"},
+                                "payment_methods": {"type": "array", "items": {"type": "string"}},
+                                "note": {"type": "string"},
+                                "set_awaiting_payment": {"type": "boolean"},
+                            },
+                            "required": ["ticket_id", "kind", "title"],
                         },
                     },
                     {
@@ -2231,6 +2465,93 @@ def build_mcp_v2_router(require_user, require_admin) -> APIRouter:
                             "required": ["issue_summary"],
                         },
                     },
+                    {
+                        "name": "register_agent_alias",
+                        "description": "Set a manual agent callsign (e.g. 'Codex-Ops', 'Antigravity-Lead') or auto-generate a unique name for multi-MCP inter-agent coordination.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "mode": {"type": "string", "enum": ["manual", "auto"]},
+                                "alias": {"type": "string"},
+                            },
+                        },
+                    },
+                    {
+                        "name": "list_active_mcp_agents",
+                        "description": "Discover all active peer MCP agents in this tenant, their callsigns, access modes, heartbeats, and currently held locks.",
+                        "inputSchema": {"type": "object", "properties": {}},
+                    },
+                    {
+                        "name": "shared_context_read",
+                        "description": "Read entries from the shared tenant-wide operational data pool so all connected MCP agents operate on the same live state.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "namespace": {"type": "string"},
+                                "key": {"type": "string"},
+                                "limit": {"type": "integer"},
+                            },
+                        },
+                    },
+                    {
+                        "name": "shared_context_write",
+                        "description": "Upsert or delete an entry in the shared MCP operational data pool (automatically versioned and secret-redacted).",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "action": {"type": "string", "enum": ["upsert", "delete"]},
+                                "namespace": {"type": "string"},
+                                "key": {"type": "string"},
+                                "value": {"type": "object"},
+                                "summary": {"type": "string"},
+                                "ttl_seconds": {"type": "integer"},
+                            },
+                            "required": ["key"],
+                        },
+                    },
+                    {
+                        "name": "agent_bus_post",
+                        "description": "Post a direct message (to_alias='Codex-Ops') or broadcast (to_alias='all') on the shared inter-MCP agent bus to coordinate tasks.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "to_alias": {"type": "string"},
+                                "channel": {"type": "string"},
+                                "subject": {"type": "string"},
+                                "body": {"type": "string"},
+                                "payload": {"type": "object"},
+                            },
+                            "required": ["body"],
+                        },
+                    },
+                    {
+                        "name": "agent_bus_read",
+                        "description": "Read recent or unread inter-MCP agent messages addressed to your alias or broadcast ('all'), with optional read acknowledgement.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "channel": {"type": "string"},
+                                "since_id": {"type": "integer"},
+                                "only_unread": {"type": "boolean"},
+                                "ack": {"type": "boolean"},
+                                "limit": {"type": "integer"},
+                            },
+                        },
+                    },
+                    {
+                        "name": "shared_lock",
+                        "description": "Acquire, release, or list atomic lease-based resource locks (e.g. 'ticket:42', 'switch:1') so peer MCP agents do not collide.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "action": {"type": "string", "enum": ["acquire", "release", "list"]},
+                                "resource_key": {"type": "string"},
+                                "ttl_seconds": {"type": "integer"},
+                                "reason": {"type": "string"},
+                            },
+                            "required": ["action"],
+                        },
+                    },
                 ]
                 _record_mcp_audit(conn, ident["tenant_id"], ident, cip, method, "", "allow", f"listed {len(tools)} tools")
                 return {"jsonrpc": "2.0", "id": rpc_id, "result": {"tools": tools}}
@@ -2253,6 +2574,12 @@ def build_mcp_v2_router(require_user, require_admin) -> APIRouter:
                         out = tool_reply_ticket(conn, ident, targs, _asn_allowed)
                     elif tname == "update_ticket_status":
                         out = tool_update_ticket_status(conn, ident, targs, _asn_allowed)
+                    elif tname == "delete_ticket":
+                        out = tool_delete_ticket(conn, ident, targs, _asn_allowed)
+                    elif tname == "assign_ticket":
+                        out = tool_assign_ticket(conn, ident, targs, _asn_allowed)
+                    elif tname == "create_ticket_invoice_or_quote":
+                        out = tool_create_ticket_invoice_or_quote(conn, ident, targs, _asn_allowed)
                     elif tname == "list_orders":
                         out = tool_list_orders(conn, ident, targs, _asn_allowed, redact_sensitive_payload)
                     elif tname == "get_order_status":
@@ -2283,6 +2610,20 @@ def build_mcp_v2_router(require_user, require_admin) -> APIRouter:
                         out = _tool_propose_member_router_template(conn, ident, targs)
                     elif tname in ("propose_isolated_branch_fix", "propose_code_fix"):
                         out = _tool_propose_isolated_branch_fix(ident, targs)
+                    elif tname == "register_agent_alias":
+                        out = tool_register_agent_alias(conn, ident, targs)
+                    elif tname == "list_active_mcp_agents":
+                        out = tool_list_active_mcp_agents(conn, ident, targs)
+                    elif tname == "shared_context_read":
+                        out = tool_shared_context_read(conn, ident, targs, redact_sensitive_payload)
+                    elif tname == "shared_context_write":
+                        out = tool_shared_context_write(conn, ident, targs, redact_sensitive_payload)
+                    elif tname == "agent_bus_post":
+                        out = tool_agent_bus_post(conn, ident, targs, redact_sensitive_payload)
+                    elif tname == "agent_bus_read":
+                        out = tool_agent_bus_read(conn, ident, targs, wrap_untrusted_text)
+                    elif tname == "shared_lock":
+                        out = tool_shared_lock(conn, ident, targs)
                     else:
                         _record_mcp_audit(conn, ident["tenant_id"], ident, cip, method, tname, "deny", "Unknown tool", targs)
                         return {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32601, "message": f"Unknown tool '{tname}'"}}

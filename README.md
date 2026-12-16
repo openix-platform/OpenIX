@@ -34,14 +34,36 @@
 
 OpenIX **v5.2.0** introduces an optional (**default OFF**), multi-tenant **Commerce, Billing & Automated IX Delivery** suite where every IXP operator collects directly into their own merchant account (OpenIX is never a shared treasury or payment intermediary). Provider eligibility is strictly enforced by **merchant incorporation country × account capability × invoice currency** (verified against official docs `2026-12-16`):
 
-<p align="center">
-  <img src="frontend/public/brand/pos/stripe.svg" alt="Stripe Embedded Checkout & Elements" height="44" />&nbsp;
-  <img src="frontend/public/brand/pos/paypal.svg" alt="PayPal Advanced Checkout & Card Fields" height="44" />&nbsp;
-  <img src="frontend/public/brand/pos/iyzico.svg" alt="iyzico Checkout Form iframe (Turkey)" height="44" />&nbsp;
-  <img src="frontend/public/brand/pos/paytr.svg" alt="PayTR iFrame API (Turkey)" height="44" />&nbsp;
-  <img src="frontend/public/brand/pos/mollie.svg" alt="Mollie Components (EEA / UK / CH)" height="44" />&nbsp;
-  <img src="frontend/public/brand/pos/adyen.svg" alt="Adyen Web Drop-in (Global / EU)" height="44" />
-</p>
+<table align="center">
+  <tr>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/stripe.svg" alt="Stripe Embedded Checkout & Elements" height="40" /><br/>
+      <sub><strong>Stripe</strong> · Global / EU</sub>
+    </td>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/paypal.svg" alt="PayPal Advanced Checkout & Card Fields" height="40" /><br/>
+      <sub><strong>PayPal</strong> · Global / EU</sub>
+    </td>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/iyzico.svg" alt="iyzico Checkout Form iframe (Turkey)" height="40" /><br/>
+      <sub><strong>iyzico</strong> · Turkey (TR)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/paytr.svg" alt="PayTR iFrame API (Turkey)" height="40" /><br/>
+      <sub><strong>PayTR</strong> · Turkey (TR)</sub>
+    </td>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/mollie.svg" alt="Mollie Components (EEA / UK / CH)" height="40" /><br/>
+      <sub><strong>Mollie</strong> · EEA / UK / CH</sub>
+    </td>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/adyen.svg" alt="Adyen Web Drop-in (Global / EU)" height="40" /><br/>
+      <sub><strong>Adyen</strong> · Global / EU</sub>
+    </td>
+  </tr>
+</table>
 
 - **Turkey-Incorporated Operators (`TR`):** **iyzico** Checkout Form iframe & **PayTR** iFrame API (+ optional manual Bank Wire). Stripe and PayPal are strictly blocked for `TR` legal entities per official provider availability.
 - **European & Global Operators (`EEA / UK / CH / US / Global`):** **Stripe** Embedded Checkout/Elements, **PayPal** Advanced Checkout/Card Fields, **Mollie** Components, and **Adyen** Web Drop-in (+ optional Bank Wire; `Checkout.com` & `Direct Bank POS` adapter interfaces remain hidden until officially verified).
@@ -52,7 +74,7 @@ OpenIX **v5.2.0** introduces an optional (**default OFF**), multi-tenant **Comme
 - **Multi-Tenant Store, Quotes, 30-Day Trials & Integer Decimal Billing (Default OFF):** Supports `ix_port`, `ix_vlan`, `capacity_upgrade` (with clear Physical Port Speed vs Service Rate Limit separation — e.g. `60 Gbit/s` service rate limit on 100G optic), and `ip_transit`; `Fixed`, `Quote` (immutable snapshot), `Free` (enforces contract & inventory), and `Trial` (`100 Mbit/s / 30d`, no card, 1 per ASN, clock starts only on delivery); atomic VLAN/IP/port reservation locks; integer minor-unit `Decimal` tax math; distinct **Internal Invoice PDF**, **Payment Receipt PDF**, and **Official e-Document** status.
 - **Automated IX VLAN Provisioning, IPv4/IPv6 QA & Deduplicated NOC Tickets:** 5-gate pre-flight verification, config diff + rollback plan, idempotent retry without re-allocating resources, independent IPv4 & IPv6 quality checks with configurable per-PoP thresholds (`Not Configured` when unset), zero-prefix routing policy respect, and strictly **one deduplicated `[SVC-{id}]` NOC ticket** per service.
 - **Dry-Run +7d Suspend / +30d Cancel Dunning Engine (Default OFF):** Operator timezone aware, disputed-invoice freeze, authorized deferrals, single-service blast-radius check (never touches shared trunks, other members, physical switch ports, or global BGP), resource-preserving suspend + safe reactivation on payment, immutable accounting ledger, and post-cancel late-payment protection.
-- **Opt-In Scoped MCP Bridge v2 (`/api/v1/mcp/v2` — Default OFF):** Dedicated `read_only` NOC service identities with PoP/ASN/CIDR allowlists, token rotation/revocation, prompt-injection envelopes, ready-to-copy client profiles for **Antigravity, Codex, Claude Code, NVIDIA, DeepSeek, and Ollama (via MCP bridge client)**, member router narrow-template consent (zero raw SSH), bridge heartbeat alerts, and time-bounded redacted Debug Mode.
+- **Opt-In Scoped & Full-Admin MCP Bridge v2 (`/api/v1/mcp/v2` — Default OFF):** Supports `read_only`, `scoped_write`, and `full_admin` (**29 live JSON-RPC tools**) with **mandatory dedicated IP/CIDR allowlists**, Encrypted Managed IX Servers Vault (SSH password/key + router-side IP firewall recommendation), **Multi-MCP Shared Operational Data Pool, Auto/Manual Agent Callsigns, Inter-Agent Message Bus & Atomic Resource Locks** so **Antigravity, Codex, Claude Code, NVIDIA, DeepSeek, and Ollama** cooperate safely without collisions, plus ready-to-copy client profiles, bridge heartbeat alerts, and redacted Debug Mode.
 - **Authentic Router / OS Brand Logos (`/members`, `/peering-matrix`, `/lg`):** Crisp, unmistakable vector brand marks for **Linux (Tux Penguin)**, **Ubuntu**, **Debian**, **FreeBSD**, **OPNsense**, **pfSense**, **Rocky Linux**, **AlmaLinux**, **Alpine**, **MikroTik**, **Cisco (9-bar Golden Gate)**, **Juniper**, **Arista**, **Huawei (8-petal fan)**, **Proxmox VE**, **Fortinet**, **Ubiquiti**, **NVIDIA**, and more.
 - **30/30 European Language CI Parity:** Automated `scripts/check_i18n_completeness.py` + GitHub Actions CI verifying **2,036 keys/locale** (`0` missing, `0` empty, `0` mojibake across all 30 European languages). Full architecture, operator/member runbook, and 20-suite test report in [`docs/COMMERCE_ARCHITECTURE_AND_PLAN.md`](docs/COMMERCE_ARCHITECTURE_AND_PLAN.md), [`docs/COMMERCE_OPERATOR_AND_MEMBER_GUIDE.md`](docs/COMMERCE_OPERATOR_AND_MEMBER_GUIDE.md), and [`docs/COMMERCE_TEST_AND_ROLLOUT_REPORT.md`](docs/COMMERCE_TEST_AND_ROLLOUT_REPORT.md).
 

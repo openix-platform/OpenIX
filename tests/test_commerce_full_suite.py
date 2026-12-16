@@ -2965,6 +2965,263 @@ class TestOpenIXCommerceFullSuite(unittest.TestCase):
         finally:
             conn.close()
 
+    # ------------------------------------------------------------------
+    # TEST 22: Multi-MCP Shared Data Pool, Auto/Manual Aliases, Inter-Agent Bus & Atomic Locks
+    # ------------------------------------------------------------------
+    def test_22_multi_mcp_shared_pool_aliases_bus_and_atomic_locks(self):
+        self.assertEqual(
+            self.client.put(
+                "/api/v1/admin/mcp-v2/settings",
+                json={"mcp_bridge_v2_enabled": True},
+                headers=self.admin_headers,
+            ).status_code,
+            200,
+        )
+
+        # Create Agent A (manual alias) and Agent B (auto alias -> later switched to manual)
+        r_a = self.client.post(
+            "/api/v1/admin/mcp-v2/identities",
+            json={
+                "tenant_id": 1,
+                "name": "Antigravity-NOC",
+                "agent_alias": "Antigravity-Lead",
+                "mode": "full_admin",
+                "ip_allowlist": ["127.0.0.1/32"],
+                "require_tls": False,
+            },
+            headers=self.admin_headers,
+        )
+        self.assertEqual(r_a.status_code, 200, r_a.text)
+        tok_a = r_a.json()["service_token"]
+        self.assertEqual(r_a.json()["agent_alias"], "Antigravity-Lead")
+
+        r_b = self.client.post(
+            "/api/v1/admin/mcp-v2/identities",
+            json={
+                "tenant_id": 1,
+                "name": "Codex-NOC",
+                "mode": "full_admin",
+                "ip_allowlist": ["127.0.0.1/32"],
+                "require_tls": False,
+            },
+            headers=self.admin_headers,
+        )
+        self.assertEqual(r_b.status_code, 200, r_b.text)
+        tok_b = r_b.json()["service_token"]
+        self.assertEqual(r_b.json()["agent_alias_mode"], "auto")
+        self.assertTrue(r_b.json()["agent_alias"])
+
+        # Verify tools/list exposes all 32 tools
+        tlist = self.client.post(
+            "/api/v1/mcp/v2",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            headers={"X-MCP-Token": tok_a},
+        ).json()
+        tnames = {t["name"] for t in tlist["result"]["tools"]}
+        self.assertGreaterEqual(len(tnames), 32)
+        for col_tool in (
+            "register_agent_alias", "list_active_mcp_agents", "shared_context_read",
+            "shared_context_write", "agent_bus_post", "agent_bus_read", "shared_lock",
+            "delete_ticket", "assign_ticket", "create_ticket_invoice_or_quote",
+        ):
+            self.assertIn(col_tool, tnames)
+
+        # Agent B renames itself manually via MCP tool to 'Codex-Ops'
+        ren = self.client.post(
+            "/api/v1/mcp/v2",
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "register_agent_alias", "arguments": {"mode": "manual", "alias": "Codex-Ops"}}},
+            headers={"X-MCP-Token": tok_b},
+        ).json()["result"]["structuredContent"]
+        self.assertEqual(ren["agent_alias"], "Codex-Ops")
+
+        # Agent A writes to Shared Operational Data Pool; Agent B reads the exact same state
+        w_res = self.client.post(
+            "/api/v1/mcp/v2",
+            json={
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {
+                    "name": "shared_context_write",
+                    "arguments": {
+                        "namespace": "bgp",
+                        "key": "rs1_maintenance",
+                        "summary": "Planned BIRD2 reload at 03:00 UTC",
+                        "value": {"window": "03:00 UTC", "lead": "Antigravity-Lead", "status": "scheduled"},
+                    },
+                },
+            },
+            headers={"X-MCP-Token": tok_a},
+        ).json()["result"]["structuredContent"]
+        self.assertTrue(w_res["ok"])
+        self.assertEqual(w_res["updated_by_alias"], "Antigravity-Lead")
+
+        r_res = self.client.post(
+            "/api/v1/mcp/v2",
+            json={"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "shared_context_read", "arguments": {"namespace": "bgp", "key": "rs1_maintenance"}}},
+            headers={"X-MCP-Token": tok_b},
+        ).json()["result"]["structuredContent"]
+        self.assertEqual(r_res["count"], 1)
+        self.assertEqual(r_res["entries"][0]["value"]["window"], "03:00 UTC")
+        self.assertEqual(r_res["entries"][0]["updated_by_alias"], "Antigravity-Lead")
+
+        # Agent A sends directed coordination message to Codex-Ops; Agent B reads & ACKs it
+        p_res = self.client.post(
+            "/api/v1/mcp/v2",
+            json={
+                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": {
+                    "name": "agent_bus_post",
+                    "arguments": {
+                        "to_alias": "Codex-Ops",
+                        "channel": "ops",
+                        "subject": "Ticket #77 Handoff",
+                        "body": "Please verify AS212513 IPv6 BGP prefix limit while I check switch optics.",
+                    },
+                },
+            },
+            headers={"X-MCP-Token": tok_a},
+        ).json()["result"]["structuredContent"]
+        self.assertTrue(p_res["ok"])
+
+        b_read = self.client.post(
+            "/api/v1/mcp/v2",
+            json={"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "agent_bus_read", "arguments": {"channel": "ops", "only_unread": True, "ack": True}}},
+            headers={"X-MCP-Token": tok_b},
+        ).json()["result"]["structuredContent"]
+        self.assertEqual(b_read["count"], 1)
+        self.assertEqual(b_read["messages"][0]["from_alias"], "Antigravity-Lead")
+        self.assertIn("Codex-Ops", b_read["messages"][0]["ack_by"])
+
+        # Atomic shared lock prevents collision between Agent A and Agent B
+        lk_a = self.client.post(
+            "/api/v1/mcp/v2",
+            json={"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "shared_lock", "arguments": {"action": "acquire", "resource_key": "ticket:77", "ttl_seconds": 120, "reason": "Triage"}}},
+            headers={"X-MCP-Token": tok_a},
+        ).json()["result"]["structuredContent"]
+        self.assertTrue(lk_a["acquired"])
+
+        lk_b = self.client.post(
+            "/api/v1/mcp/v2",
+            json={"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "shared_lock", "arguments": {"action": "acquire", "resource_key": "ticket:77", "ttl_seconds": 120}}},
+            headers={"X-MCP-Token": tok_b},
+        ).json()["result"]["structuredContent"]
+        self.assertFalse(lk_b["acquired"])
+        self.assertEqual(lk_b["held_by_alias"], "Antigravity-Lead")
+
+        # Release by Agent A -> Agent B acquires cleanly
+        rel_a = self.client.post(
+            "/api/v1/mcp/v2",
+            json={"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "shared_lock", "arguments": {"action": "release", "resource_key": "ticket:77"}}},
+            headers={"X-MCP-Token": tok_a},
+        ).json()["result"]["structuredContent"]
+        self.assertTrue(rel_a["released"])
+
+        lk_b2 = self.client.post(
+            "/api/v1/mcp/v2",
+            json={"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "shared_lock", "arguments": {"action": "acquire", "resource_key": "ticket:77", "ttl_seconds": 120}}},
+            headers={"X-MCP-Token": tok_b},
+        ).json()["result"]["structuredContent"]
+        self.assertTrue(lk_b2["acquired"])
+        self.assertEqual(lk_b2["owner_alias"], "Codex-Ops")
+
+    # ------------------------------------------------------------------
+    # TEST 23: Advanced Ticket Workflow (8 Statuses, Claim/Reassign/Co-Assign,
+    #          In-Ticket Invoice & Custom Quote Links, Delete Ticket — REST + MCP)
+    # ------------------------------------------------------------------
+    def test_23_advanced_ticket_workflow_and_mcp_ticket_actions(self):
+        self.assertEqual(
+            self.client.put(
+                "/api/v1/admin/mcp-v2/settings",
+                json={"mcp_bridge_v2_enabled": True},
+                headers=self.admin_headers,
+            ).status_code,
+            200,
+        )
+        r_id = self.client.post(
+            "/api/v1/admin/mcp-v2/identities",
+            json={
+                "tenant_id": 1,
+                "name": "Alper-Antigravity",
+                "agent_alias": "Alper",
+                "mode": "full_admin",
+                "ip_allowlist": ["127.0.0.1/32"],
+                "require_tls": False,
+            },
+            headers=self.admin_headers,
+        )
+        tok = r_id.json()["service_token"]
+
+        # Create ticket as member
+        r_tk = self.client.post(
+            "/api/v1/tickets",
+            json={"asn": 65100, "category": "Port / Optical", "priority": "high", "subject": "10G Port Upgrade Request", "message": "Please quote 10G port."},
+            headers=self.member_headers,
+        )
+        self.assertEqual(r_tk.status_code, 200, r_tk.text)
+        tid = r_tk.json()["id"]
+
+        # Transition through new workflow statuses (provisioning, awaiting_customer, resolved)
+        for st in ("provisioning", "awaiting_customer", "resolved"):
+            rs = self.client.put(f"/api/v1/tickets/{tid}/status", json={"status": st}, headers=self.admin_headers)
+            self.assertEqual(rs.status_code, 200, rs.text)
+
+        # Claim + Add Co-Assignee via MCP assign_ticket
+        as1 = self.client.post(
+            "/api/v1/mcp/v2",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "assign_ticket", "arguments": {"ticket_id": tid, "action": "claim", "staff_name": "Alper"}}},
+            headers={"X-MCP-Token": tok},
+        ).json()["result"]["structuredContent"]
+        self.assertTrue(as1["ok"])
+        self.assertEqual(as1["assigned_to_name"], "Alper")
+
+        as2 = self.client.post(
+            "/api/v1/mcp/v2",
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "assign_ticket", "arguments": {"ticket_id": tid, "action": "add_collaborator", "staff_name": "Leyla"}}},
+            headers={"X-MCP-Token": tok},
+        ).json()["result"]["structuredContent"]
+        self.assertEqual(len(as2["assignees"]), 2)
+
+        # Issue Invoice + Payment Link directly inside ticket via MCP
+        inv_r = self.client.post(
+            "/api/v1/mcp/v2",
+            json={
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {
+                    "name": "create_ticket_invoice_or_quote",
+                    "arguments": {
+                        "ticket_id": tid,
+                        "kind": "invoice",
+                        "title": "10G IX Port Upgrade — AS65100",
+                        "amount_major": "199.00",
+                        "currency": "EUR",
+                        "tax_rate_bps": 2000,
+                        "payment_methods": ["IBAN / Bank Wire", "Stripe", "PayTR"],
+                    },
+                },
+            },
+            headers={"X-MCP-Token": tok},
+        ).json()["result"]["structuredContent"]
+        self.assertTrue(inv_r["ok"])
+        self.assertEqual(inv_r["ticket_status"], "awaiting_payment")
+        self.assertIn("/store?tab=invoices&invoice_id=", inv_r["portal_url"])
+
+        # Issue Custom Quote Link directly inside ticket via REST
+        qt_r = self.client.post(
+            f"/api/v1/tickets/{tid}/commercial-action",
+            json={"kind": "quote", "title": "100G Annual Commitment Quote", "amount_major": "499.00", "currency": "EUR"},
+            headers=self.admin_headers,
+        )
+        self.assertEqual(qt_r.status_code, 200, qt_r.text)
+        self.assertIn("/store?tab=quotes&quote_id=", qt_r.json()["portal_url"])
+
+        # Delete ticket via MCP delete_ticket (with audit log)
+        del_r = self.client.post(
+            "/api/v1/mcp/v2",
+            json={"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "delete_ticket", "arguments": {"ticket_id": tid}}},
+            headers={"X-MCP-Token": tok},
+        ).json()["result"]["structuredContent"]
+        self.assertTrue(del_r["ok"])
+        self.assertEqual(del_r["deleted_ticket_id"], tid)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
