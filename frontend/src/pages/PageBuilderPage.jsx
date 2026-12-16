@@ -165,7 +165,23 @@ function defaultPropsForType(type) {
     case "live_pops":
       return { eyebrow: "Locations", eyebrow_tr: "Lokasyonlar", title: "Points of Presence", title_tr: "Bağlantı Noktaları", subtitle: "Regional fiber interconnection hubs.", subtitle_tr: "Bölgesel veri merkezi düğümlerimiz." };
     case "live_traffic_widget":
-      return { title: "Live Aggregate IXP Traffic", title_tr: "Canlı Toplam IXP Trafiği", showStats: true };
+      return {
+        eyebrow: "Live Fabric Telemetry",
+        eyebrow_tr: "Canlı Ağ Telemetrisi",
+        title: "Aggregate Network Traffic",
+        title_tr: "Genel Ağ Trafiği",
+        subtitle: "Real-time combined throughput across all active interfaces.",
+        subtitle_tr: "Tüm aktif arayüzlerden geçen anlık toplam ağ trafiği.",
+        metric_scope: "all",
+        metric_type: "bits",
+        default_range: "24h",
+        selected_interfaces: [],
+        switch_id: "",
+        member_id: "",
+        showStats: true,
+        showRangePicker: true,
+        showDirectoryCta: true,
+      };
     case "cta_banner":
       return { title: "Ready to Peer With Us?", title_tr: "Ağınızı Bağlamaya Hazır mısınız?", subtitle: "Apply online or contact our 24/7 NOC desk by email.", subtitle_tr: "Online başvuru yapın veya NOC ekibimize e-posta gönderin.", primaryLabel: "Connect Network", primaryLabel_tr: "Ağınızı Bağlayın", primaryHref: "/register", showEmail: true };
     case "image_card":
@@ -209,6 +225,8 @@ export default function PageBuilderPage() {
   const [navigation, setNavigation] = useState({ menus: [] });
   const [footer, setFooter] = useState({ columns: [] });
   const [overview, setOverview] = useState(null);
+  const [trafficSources, setTrafficSources] = useState({ switches: [], interfaces: [], members: [] });
+  const [ifaceSearch, setIfaceSearch] = useState("");
 
   const [selected, setSelected] = useState(null); // { kind: 'section', secId } | { kind: 'block', secId, colIdx, blockId }
   const [newPageTitle, setNewPageTitle] = useState("");
@@ -217,15 +235,17 @@ export default function PageBuilderPage() {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [st, ov] = await Promise.all([
+      const [st, ov, ts] = await Promise.all([
         apiGet("/admin/cms/state"),
         apiGet("/public/overview").catch(() => null),
+        apiGet("/admin/cms/traffic-sources").catch(() => ({ switches: [], interfaces: [], members: [] })),
       ]);
       setPages(st.pages || []);
       setDesign(st.design || {});
       setNavigation(st.navigation || { menus: [] });
       setFooter(st.footer || { columns: [] });
       setOverview(ov);
+      setTrafficSources(ts || { switches: [], interfaces: [], members: [] });
       if (!activePageId && st.pages?.length > 0) {
         const home = st.pages.find((p) => p.is_homepage) || st.pages[0];
         setActivePageId(home.id);
@@ -1108,6 +1128,188 @@ export default function PageBuilderPage() {
                     <Upload className="h-3.5 w-3.5" /> Upload Image
                     <input type="file" accept="image/*" className="hidden" onChange={(e) => uploadMedia(e.target.files?.[0], (url) => updateSelectedBlockProps({ image: url }))} />
                   </label>
+                </div>
+              )}
+
+              {/* Live Traffic Widget Metric & Interface Selector */}
+              {selBlock.type === "live_traffic_widget" && (
+                <div className="space-y-3 pt-2 border-t border-slate-100">
+                  <div className="font-bold text-slate-800">Network Metric Source</div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Metric Scope</label>
+                    <select
+                      value={selBlock.props.metric_scope || "all"}
+                      onChange={(e) => updateSelectedBlockProps({ metric_scope: e.target.value })}
+                      className="w-full h-8 rounded border border-slate-200 px-2 bg-white"
+                    >
+                      <option value="all">All Network Interfaces (Total Aggregate)</option>
+                      <option value="members">Member Peering Ports Only</option>
+                      <option value="switch">Specific Switch / Router</option>
+                      <option value="interfaces">Selected Interfaces (Multi-Select)</option>
+                      <option value="member">Specific Member / ASN</option>
+                    </select>
+                  </div>
+
+                  {(selBlock.props.metric_scope || "all") === "switch" && (
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Switch / Router</label>
+                      <select
+                        value={selBlock.props.switch_id || ""}
+                        onChange={(e) => updateSelectedBlockProps({ switch_id: e.target.value })}
+                        className="w-full h-8 rounded border border-slate-200 px-2 bg-white"
+                      >
+                        <option value="">-- Select Switch --</option>
+                        {(trafficSources.switches || []).map((sw) => (
+                          <option key={sw.id} value={String(sw.id)}>
+                            {sw.name} ({sw.vendor} {sw.model})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {(selBlock.props.metric_scope || "all") === "member" && (
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Member / ASN</label>
+                      <select
+                        value={selBlock.props.member_id || ""}
+                        onChange={(e) => updateSelectedBlockProps({ member_id: e.target.value })}
+                        className="w-full h-8 rounded border border-slate-200 px-2 bg-white"
+                      >
+                        <option value="">-- Select Member --</option>
+                        {(trafficSources.members || []).map((m) => (
+                          <option key={m.id} value={String(m.id)}>
+                            AS{m.asn} — {m.shortname || m.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {(selBlock.props.metric_scope || "all") === "interfaces" && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="font-semibold text-slate-700">
+                          Interfaces ({(selBlock.props.selected_interfaces || []).length} selected)
+                        </label>
+                        {(selBlock.props.selected_interfaces || []).length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => updateSelectedBlockProps({ selected_interfaces: [] })}
+                            className="text-[10px] font-semibold text-red-600 hover:underline"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        value={ifaceSearch}
+                        onChange={(e) => setIfaceSearch(e.target.value)}
+                        placeholder="Filter interface or switch..."
+                        className="w-full h-7 rounded border border-slate-200 px-2 text-[11px]"
+                      />
+                      <div className="max-h-44 overflow-y-auto rounded border border-slate-200 bg-slate-50 p-1.5 space-y-1">
+                        {(trafficSources.interfaces || [])
+                          .filter((it) => {
+                            const q = ifaceSearch.trim().toLowerCase();
+                            if (!q) return true;
+                            return (
+                              (it.port_name || "").toLowerCase().includes(q) ||
+                              (it.switch_name || "").toLowerCase().includes(q)
+                            );
+                          })
+                          .map((it) => {
+                            const cur = Array.isArray(selBlock.props.selected_interfaces)
+                              ? selBlock.props.selected_interfaces
+                              : [];
+                            const checked = cur.includes(it.key);
+                            const peakMbps = ((Math.max(it.peak_in_bps || 0, it.peak_out_bps || 0)) / 1e6).toFixed(1);
+                            return (
+                              <label
+                                key={it.key}
+                                className="flex items-center justify-between gap-2 rounded bg-white px-2 py-1 border border-slate-100 cursor-pointer hover:border-emerald-300"
+                              >
+                                <span className="inline-flex items-center gap-1.5 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      const next = e.target.checked
+                                        ? [...cur, it.key]
+                                        : cur.filter((k) => k !== it.key);
+                                      updateSelectedBlockProps({ selected_interfaces: next });
+                                    }}
+                                    className="accent-emerald-700 shrink-0"
+                                  />
+                                  <span className="truncate font-mono text-[10.5px] text-slate-800" title={`${it.switch_name} / ${it.port_name}`}>
+                                    {it.port_name}
+                                    <span className="text-slate-400"> · {it.switch_name}</span>
+                                  </span>
+                                </span>
+                                <span className="font-mono text-[10px] text-emerald-700 shrink-0">{peakMbps}M</span>
+                              </label>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Metric Unit</label>
+                      <select
+                        value={selBlock.props.metric_type || "bits"}
+                        onChange={(e) => updateSelectedBlockProps({ metric_type: e.target.value })}
+                        className="w-full h-8 rounded border border-slate-200 px-2 bg-white"
+                      >
+                        <option value="bits">Bits / sec (bps)</option>
+                        <option value="packets">Packets / sec (pps)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Default Range</label>
+                      <select
+                        value={selBlock.props.default_range || "24h"}
+                        onChange={(e) => updateSelectedBlockProps({ default_range: e.target.value })}
+                        className="w-full h-8 rounded border border-slate-200 px-2 bg-white"
+                      >
+                        <option value="24h">24 Hours</option>
+                        <option value="7d">7 Days</option>
+                        <option value="30d">30 Days</option>
+                        <option value="1y">1 Year</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 pt-1">
+                    <label className="flex items-center justify-between">
+                      <span>Show KPI Summary Cards</span>
+                      <input
+                        type="checkbox"
+                        checked={selBlock.props.showStats !== false}
+                        onChange={(e) => updateSelectedBlockProps({ showStats: e.target.checked })}
+                        className="accent-emerald-700"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between">
+                      <span>Show Timeframe Switcher</span>
+                      <input
+                        type="checkbox"
+                        checked={selBlock.props.showRangePicker !== false}
+                        onChange={(e) => updateSelectedBlockProps({ showRangePicker: e.target.checked })}
+                        className="accent-emerald-700"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between">
+                      <span>Show Connected Networks Bar</span>
+                      <input
+                        type="checkbox"
+                        checked={selBlock.props.showDirectoryCta !== false}
+                        onChange={(e) => updateSelectedBlockProps({ showDirectoryCta: e.target.checked })}
+                        className="accent-emerald-700"
+                      />
+                    </label>
+                  </div>
                 </div>
               )}
 

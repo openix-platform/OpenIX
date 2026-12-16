@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""OpenIX v4.2.0 — Automatic Peer Router / Hypervisor / OS Vendor Fingerprinting Engine.
+"""OpenIX v5.2.1 — Automatic Peer Router / NIC / Hypervisor Fingerprinting & ASN Country Resolver.
 
 Detects connected IXP peer hardware/software platforms via:
-1. IEEE MAC Address OUI prefix database (MikroTik, Proxmox VE, Cisco, Juniper, Arista, Huawei, Nokia,
-   Fortinet, Ubiquiti, VMware, KVM/QEMU, Extreme, NVIDIA/Mellanox, Intel/Ubuntu/Linux, Dell, Supermicro, etc.)
-2. MikroTik RouterOS live switch polling (/ip arp print, /ipv6 neighbor print, /ip neighbor print for LLDP/CDP/MNDP)
-3. Cached fallback IEEE OUI lookup (maclookup.app) for unknown hardware OUIs
-4. Manual admin/member override support (router_vendor + router_model)
+1. IEEE MAC Address OUI prefix database (MikroTik, Cisco, Juniper, Arista, Nokia, Huawei, Brocade,
+   Extreme, Fortinet, Ubiquiti, Proxmox VE, VMware ESXi, Xen, HPE, Dell, Supermicro, Intel,
+   NVIDIA/Mellanox, Broadcom, Solarflare, Edgecore, FS.com, Alcatel, Ericsson, Netgear, NIC, etc.)
+2. Locally-Administered MAC detection (bit 1 of first octet -> `private-localadmin`)
+3. MikroTik RouterOS live switch polling (/ip arp print, /ipv6 neighbor print, /ip neighbor print)
+4. Cached fallback IEEE OUI lookup (maclookup.app) for unknown hardware OUIs
+5. Cached ASN ISO-2 country resolver (RIPEstat RIR / RDAP / PeeringDB)
+6. Manual admin/member override support (router_vendor + router_model + country)
 """
 from __future__ import annotations
 
@@ -17,29 +20,54 @@ import time
 import urllib.request
 from typing import Any
 
-# Canonical vendor catalog (used by both backend detector & frontend badge/select)
+# Canonical vendor catalog (synced 1:1 with frontend/public/brand/vendors/*.png & RouterVendorBadge.jsx)
 ROUTER_VENDORS: dict[str, dict[str, str]] = {
     "mikrotik": {"label": "MikroTik", "category": "RouterOS"},
+    "cisco": {"label": "Cisco", "category": "IOS / IOS-XR / NX-OS"},
+    "juniper": {"label": "Juniper Networks", "category": "Junos OS"},
+    "arista": {"label": "Arista Networks", "category": "EOS"},
+    "nokia": {"label": "Nokia", "category": "SR OS"},
+    "huawei": {"label": "Huawei", "category": "VRP"},
+    "brocade": {"label": "Brocade", "category": "NetIron / SLX"},
+    "extreme": {"label": "Extreme Networks", "category": "ExtremeXOS"},
+    "fortinet": {"label": "Fortinet", "category": "FortiOS"},
+    "ubnt": {"label": "Ubiquiti", "category": "EdgeOS / UniFi"},
     "proxmox": {"label": "Proxmox VE", "category": "Hypervisor"},
+    "vmware": {"label": "VMware ESXi", "category": "Hypervisor"},
+    "xen": {"label": "Xen", "category": "Hypervisor"},
+    "supermicro": {"label": "Supermicro", "category": "x86 Server"},
+    "dell": {"label": "Dell", "category": "OS10 / PowerEdge"},
+    "hpe": {"label": "HPE", "category": "Aruba / Comware / ProLiant"},
+    "intel": {"label": "Intel NIC", "category": "x86 Network Adapter"},
+    "nvidia": {"label": "NVIDIA / Mellanox", "category": "Cumulus / Spectrum"},
+    "broadcom": {"label": "Broadcom NIC", "category": "Network Adapter"},
+    "solarflare": {"label": "Solarflare / AMD", "category": "Low-Latency NIC"},
+    "edgecore": {"label": "Edgecore", "category": "Open Networking"},
+    "fs": {"label": "FS.com", "category": "Data Center Switch"},
+    "alcatel": {"label": "Alcatel-Lucent", "category": "Service Router"},
+    "ericsson": {"label": "Ericsson", "category": "SmartEdge / SSR"},
+    "netgear": {"label": "Netgear", "category": "Switch"},
+    "nic": {"label": "Generic Hardware NIC", "category": "x86 Network Interface"},
+    "private-localadmin": {"label": "Private / Locally Administered", "category": "LAA MAC"},
+    "random": {"label": "Random / Unknown Device", "category": "Undetected"},
+    "nsa": {"label": "NSA / Custom Appliance", "category": "Appliance"},
+    "apple": {"label": "Apple", "category": "Hardware"},
+    "microsoft": {"label": "Microsoft", "category": "Hyper-V / Azure"},
+    "google": {"label": "Google", "category": "Cloud / Custom"},
+    # Software / OS manual overrides
     "ubuntu": {"label": "Ubuntu", "category": "Linux Router"},
     "debian": {"label": "Debian", "category": "Linux Router"},
     "vyos": {"label": "VyOS", "category": "Router OS"},
     "frr": {"label": "FRRouting", "category": "Routing Daemon"},
     "bird": {"label": "BIRD", "category": "Routing Daemon"},
-    "cisco": {"label": "Cisco", "category": "IOS / IOS-XR / NX-OS"},
-    "juniper": {"label": "Juniper", "category": "Junos OS"},
-    "arista": {"label": "Arista", "category": "EOS"},
-    "huawei": {"label": "Huawei", "category": "VRP"},
-    "nokia": {"label": "Nokia", "category": "SR OS"},
-    "fortinet": {"label": "Fortinet", "category": "FortiOS"},
-    "ubiquiti": {"label": "Ubiquiti", "category": "EdgeOS / UniFi"},
-    "extreme": {"label": "Extreme / Brocade", "category": "ExtremeXOS / SLX"},
-    "vmware": {"label": "VMware ESXi", "category": "Hypervisor"},
     "kvm": {"label": "KVM / QEMU", "category": "Virtual Router"},
-    "nvidia": {"label": "NVIDIA / Mellanox", "category": "Cumulus / Spectrum"},
-    "dell": {"label": "Dell", "category": "OS10 / PowerEdge"},
-    "supermicro": {"label": "Supermicro", "category": "x86 Server"},
     "linux": {"label": "Linux / x86", "category": "Linux Router"},
+    "freebsd": {"label": "FreeBSD", "category": "BSD Router"},
+    "opnsense": {"label": "OPNsense", "category": "Firewall / Router"},
+    "pfsense": {"label": "pfSense", "category": "Firewall / Router"},
+    "rocky": {"label": "Rocky Linux", "category": "Linux Router"},
+    "alma": {"label": "AlmaLinux", "category": "Linux Router"},
+    "alpine": {"label": "Alpine Linux", "category": "Linux Router"},
 }
 
 # Built-in fast IEEE OUI prefix table (uppercase 6-hex OUI -> (vendor_id, default_model))
@@ -66,14 +94,14 @@ _OUI_MAP: dict[str, tuple[str, str]] = {
     "DC2C6E": ("mikrotik", "MikroTik RouterOS"),
     "E48D8C": ("mikrotik", "MikroTik RouterOS"),
     "F41E57": ("mikrotik", "MikroTik RouterOS"),
-    # QEMU / KVM / Libvirt
+    # QEMU / KVM / Xen / VMware
     "525400": ("kvm", "KVM / QEMU"),
-    "00163E": ("kvm", "Xen / KVM"),
-    # VMware ESXi
+    "00163E": ("xen", "Xen Hypervisor"),
     "000C29": ("vmware", "VMware ESXi"),
     "005056": ("vmware", "VMware ESXi"),
     "000569": ("vmware", "VMware ESXi"),
     "001C14": ("vmware", "VMware ESXi"),
+    "00155D": ("microsoft", "Microsoft Hyper-V"),
     # Cisco Systems
     "00000C": ("cisco", "Cisco Router"),
     "001BD5": ("cisco", "Cisco Router"),
@@ -116,6 +144,7 @@ _OUI_MAP: dict[str, tuple[str, str]] = {
     "189C5D": ("nokia", "Nokia SR OS"),
     "6854ED": ("nokia", "Nokia SR OS"),
     "D099D5": ("nokia", "Nokia SR OS"),
+    "00E0B1": ("alcatel", "Alcatel-Lucent"),
     # Fortinet
     "00090F": ("fortinet", "FortiGate"),
     "085B0E": ("fortinet", "FortiGate"),
@@ -123,21 +152,23 @@ _OUI_MAP: dict[str, tuple[str, str]] = {
     "906CAC": ("fortinet", "FortiGate"),
     "E81CBA": ("fortinet", "FortiGate"),
     # Ubiquiti
-    "00156D": ("ubiquiti", "Ubiquiti EdgeRouter"),
-    "0418D6": ("ubiquiti", "Ubiquiti EdgeRouter"),
-    "24A43C": ("ubiquiti", "Ubiquiti EdgeRouter"),
-    "44D9E7": ("ubiquiti", "Ubiquiti EdgeRouter"),
-    "687251": ("ubiquiti", "Ubiquiti EdgeRouter"),
-    "7483C2": ("ubiquiti", "Ubiquiti EdgeRouter"),
-    "802AA8": ("ubiquiti", "Ubiquiti EdgeRouter"),
-    "B4FBE4": ("ubiquiti", "Ubiquiti EdgeRouter"),
-    "DC9FDB": ("ubiquiti", "Ubiquiti EdgeRouter"),
-    "F09FC2": ("ubiquiti", "Ubiquiti EdgeRouter"),
-    # Extreme / Brocade
+    "00156D": ("ubnt", "Ubiquiti EdgeRouter"),
+    "0418D6": ("ubnt", "Ubiquiti EdgeRouter"),
+    "24A43C": ("ubnt", "Ubiquiti EdgeRouter"),
+    "44D9E7": ("ubnt", "Ubiquiti EdgeRouter"),
+    "687251": ("ubnt", "Ubiquiti EdgeRouter"),
+    "7483C2": ("ubnt", "Ubiquiti EdgeRouter"),
+    "802AA8": ("ubnt", "Ubiquiti EdgeRouter"),
+    "B4FBE4": ("ubnt", "Ubiquiti EdgeRouter"),
+    "DC9FDB": ("ubnt", "Ubiquiti EdgeRouter"),
+    "F09FC2": ("ubnt", "Ubiquiti EdgeRouter"),
+    # Extreme & Brocade
     "000496": ("extreme", "Extreme Networks"),
-    "00E052": ("extreme", "Brocade / Extreme"),
-    "748EF8": ("extreme", "Brocade / Extreme"),
     "C4F57C": ("extreme", "Extreme Networks"),
+    "00E052": ("brocade", "Brocade / Foundry"),
+    "00051E": ("brocade", "Brocade"),
+    "001BED": ("brocade", "Brocade"),
+    "748EF8": ("brocade", "Brocade"),
     # NVIDIA / Mellanox
     "0002C9": ("nvidia", "NVIDIA / Mellanox"),
     "248A07": ("nvidia", "NVIDIA / Mellanox"),
@@ -145,25 +176,47 @@ _OUI_MAP: dict[str, tuple[str, str]] = {
     "98039B": ("nvidia", "NVIDIA / Mellanox"),
     "B8CEF6": ("nvidia", "NVIDIA / Mellanox"),
     "E41D2D": ("nvidia", "NVIDIA / Mellanox"),
-    # Intel NICs (typical Linux / Ubuntu / VyOS / FRR / BIRD x86 routers)
-    "001B21": ("linux", "Intel NIC (Linux/x86)"),
-    "3CFDFE": ("linux", "Intel NIC (Linux/x86)"),
-    "6805CA": ("linux", "Intel NIC (Linux/x86)"),
-    "90E2BA": ("linux", "Intel NIC (Linux/x86)"),
-    "A0369F": ("linux", "Intel NIC (Linux/x86)"),
-    "B49691": ("linux", "Intel NIC (Linux/x86)"),
-    "D4F5EF": ("linux", "Intel NIC (Linux/x86)"),
-    "F8F21E": ("linux", "Intel NIC (Linux/x86)"),
-    # Supermicro & Dell
-    "002590": ("supermicro", "Supermicro x86"),
-    "AC1F6B": ("supermicro", "Supermicro x86"),
-    "3CECEF": ("supermicro", "Supermicro x86"),
+    # Intel NICs
+    "001B21": ("intel", "Intel NIC"),
+    "001517": ("intel", "Intel NIC"),
+    "001E67": ("intel", "Intel NIC"),
+    "3CFDFE": ("intel", "Intel NIC"),
+    "6805CA": ("intel", "Intel NIC"),
+    "90E2BA": ("intel", "Intel NIC"),
+    "A0369F": ("intel", "Intel NIC"),
+    "B49691": ("intel", "Intel NIC"),
+    "D4F5EF": ("intel", "Intel NIC"),
+    "F8F21E": ("intel", "Intel NIC"),
+    # Broadcom, Solarflare, Generic NICs
+    "001018": ("broadcom", "Broadcom NIC"),
+    "000AF7": ("broadcom", "Broadcom NIC"),
+    "B02628": ("broadcom", "Broadcom NIC"),
+    "000F53": ("solarflare", "Solarflare NIC"),
+    "00E04C": ("nic", "Realtek NIC"),
+    "000743": ("nic", "Chelsio NIC"),
+    # Supermicro, Dell, HPE, Edgecore, FS, Ericsson, Netgear
+    "002590": ("supermicro", "Supermicro"),
+    "AC1F6B": ("supermicro", "Supermicro"),
+    "3CECEF": ("supermicro", "Supermicro"),
     "001422": ("dell", "Dell PowerEdge / OS10"),
     "D4AE52": ("dell", "Dell PowerEdge / OS10"),
     "F01FAF": ("dell", "Dell PowerEdge / OS10"),
+    "001CC4": ("hpe", "HPE"),
+    "00237D": ("hpe", "HPE"),
+    "3C4A92": ("hpe", "HPE"),
+    "9C8E99": ("hpe", "HPE"),
+    "D89D67": ("hpe", "HPE"),
+    "00E0EC": ("edgecore", "Edgecore"),
+    "7072CF": ("edgecore", "Edgecore"),
+    "8CEAE7": ("edgecore", "Edgecore"),
+    "649D99": ("fs", "FS.com Switch"),
+    "0001EC": ("ericsson", "Ericsson"),
+    "00095B": ("netgear", "Netgear"),
+    "C03F0E": ("netgear", "Netgear"),
 }
 
 _ONLINE_OUI_CACHE: dict[str, tuple[float, tuple[str, str]]] = {}
+_ASN_COUNTRY_CACHE: dict[int, tuple[float, str]] = {}
 
 
 def normalize_mac(mac: str) -> str:
@@ -190,25 +243,40 @@ def classify_vendor_text(text: str) -> tuple[str, str]:
         (("juniper", "junos"), "juniper"),
         (("arista", "eos"), "arista"),
         (("huawei", "vrp"), "huawei"),
-        (("nokia", "alcatel", "sr os"), "nokia"),
+        (("nokia", "sr os"), "nokia"),
+        (("alcatel",), "alcatel"),
         (("fortinet", "fortigate", "fortios"), "fortinet"),
-        (("ubiquiti", "edgerouter", "unifi"), "ubiquiti"),
-        (("extreme", "brocade", "foundry"), "extreme"),
+        (("ubiquiti", "ubnt", "edgerouter", "unifi"), "ubnt"),
+        (("brocade", "foundry"), "brocade"),
+        (("extreme",), "extreme"),
         (("vmware", "esxi"), "vmware"),
-        (("qemu", "kvm", "libvirt", "red hat", "xen"), "kvm"),
+        (("xen", "xensource"), "xen"),
+        (("qemu", "kvm", "libvirt", "red hat"), "kvm"),
         (("mellanox", "nvidia", "cumulus"), "nvidia"),
-        (("dell",), "dell"),
+        (("dell", "force10"), "dell"),
         (("supermicro", "super micro"), "supermicro"),
-        (("intel", "realtek", "broadcom", "linux", "canonical"), "linux"),
+        (("hewlett", "hpe", "aruba", "proliant", "hp enterprise"), "hpe"),
+        (("intel",), "intel"),
+        (("broadcom",), "broadcom"),
+        (("solarflare",), "solarflare"),
+        (("edgecore", "edge-core", "accton"), "edgecore"),
+        (("fs.com", "fiberstore"), "fs"),
+        (("ericsson",), "ericsson"),
+        (("netgear",), "netgear"),
+        (("microsoft", "hyper-v"), "microsoft"),
+        (("apple",), "apple"),
+        (("google",), "google"),
+        (("realtek", "chelsio", "marvell", "qlogic", "emulex", "atheros"), "nic"),
+        (("linux", "canonical"), "linux"),
     ]
     for keywords, vid in rules:
         if any(k in low for k in keywords):
             return (vid, text.strip()[:64])
-    return ("", text.strip()[:64])
+    return ("nic", text.strip()[:64])
 
 
 def detect_vendor_from_mac(mac: str, allow_online: bool = True) -> tuple[str, str]:
-    """Resolve (router_vendor, router_model) from a MAC address using built-in OUI DB + optional cached lookup."""
+    """Resolve (router_vendor, router_model) from a MAC address using built-in OUI DB + LAA detection."""
     clean = normalize_mac(mac)
     if not clean:
         return ("", "")
@@ -216,10 +284,10 @@ def detect_vendor_from_mac(mac: str, allow_online: bool = True) -> tuple[str, st
     if oui in _OUI_MAP:
         return _OUI_MAP[oui]
 
-    # Check locally-administered bit (bit 1 of first octet): common on Linux/KVM/Docker/WireGuard/Proxmox bridges
+    # Check IEEE locally-administered bit (bit 1 of first octet, e.g. 02:xx, 06:xx, 0A:xx, 2A:xx...)
     first_byte = int(oui[:2], 16)
-    if (first_byte & 0x02) and not allow_online:
-        return ("linux", "Linux / Virtual NIC")
+    if first_byte & 0x02:
+        return ("private-localadmin", "Locally Administered MAC")
 
     if allow_online:
         now = time.time()
@@ -228,23 +296,67 @@ def detect_vendor_from_mac(mac: str, allow_online: bool = True) -> tuple[str, st
             return cached[1]
         try:
             url = f"https://api.maclookup.app/v2/macs/{oui}"
-            req = urllib.request.Request(url, headers={"User-Agent": "OpenIX-OUI/4.2"})
+            req = urllib.request.Request(url, headers={"User-Agent": "OpenIX-OUI/5.2"})
             with urllib.request.urlopen(req, timeout=2.5) as resp:
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
                 company = (data.get("company") or "").strip()
                 if company:
                     vid, model = classify_vendor_text(company)
-                    if not vid:
-                        vid = "linux" if (first_byte & 0x02) else ""
-                    res = (vid, model or company[:64])
+                    res = (vid or "nic", model or company[:64])
                     _ONLINE_OUI_CACHE[oui] = (now, res)
                     return res
         except Exception:
             pass
 
-    if first_byte & 0x02:
-        return ("linux", "Linux / Virtual NIC")
     return ("", "")
+
+
+def resolve_asn_country(asn: int) -> str:
+    """Resolve an ASN's 2-letter ISO-3166 country code via RIPEstat / RDAP (cached 24h)."""
+    try:
+        asn_num = int(asn)
+    except Exception:
+        return ""
+    if asn_num <= 0:
+        return ""
+
+    now = time.time()
+    cached = _ASN_COUNTRY_CACHE.get(asn_num)
+    if cached and (now - cached[0]) < 86400:
+        return cached[1]
+
+    cc = ""
+    # 1) Authoritative RIPEstat RIR delegated-stats country (covers RIPE, ARIN, APNIC, LACNIC, AFRINIC)
+    try:
+        url = f"https://stat.ripe.net/data/rir-stats-country/data.json?resource=AS{asn_num}"
+        req = urllib.request.Request(url, headers={"User-Agent": "OpenIX-Geo/5.2"})
+        with urllib.request.urlopen(req, timeout=3.5) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            locs = (data.get("data") or {}).get("located_resources") or []
+            if locs:
+                cand = str(locs[0].get("location") or "").strip().upper()
+                if len(cand) == 2 and cand.isalpha():
+                    cc = cand
+    except Exception:
+        pass
+
+    # 2) Fallback: RIPEstat as-overview holder trailing ", CC"
+    if not cc:
+        try:
+            url = f"https://stat.ripe.net/data/as-overview/data.json?resource=AS{asn_num}"
+            req = urllib.request.Request(url, headers={"User-Agent": "OpenIX-Geo/5.2"})
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                holder = str((data.get("data") or {}).get("holder") or "").strip()
+                m = re.search(r",\s*([A-Z]{2})$", holder)
+                if m:
+                    cc = m.group(1)
+        except Exception:
+            pass
+
+    if cc:
+        _ASN_COUNTRY_CACHE[asn_num] = (now, cc)
+    return cc
 
 
 def probe_mikrotik_peer_macs_and_neighbors(host: str, username: str, password: str, port: int = 22) -> dict[str, dict[str, str]]:
@@ -313,7 +425,6 @@ def probe_mikrotik_peer_macs_and_neighbors(host: str, username: str, password: s
                     rec["mac"] = mac_val
                 rec.update({k: v for k, v in meta.items() if v})
             if mac_val:
-                # Also attach metadata to any IP sharing this MAC
                 for rec in by_ip.values():
                     if rec.get("mac") == mac_val:
                         rec.update({k: v for k, v in meta.items() if v})

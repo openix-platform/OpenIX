@@ -99,6 +99,7 @@ def init_db() -> None:
             is_euroix_member INTEGER NOT NULL DEFAULT 0,
             router_vendor TEXT NOT NULL DEFAULT '',
             router_model TEXT NOT NULL DEFAULT '',
+            country TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL DEFAULT 'active',
             joined_at TEXT NOT NULL,
             FOREIGN KEY (switch_id) REFERENCES switches(id) ON DELETE SET NULL
@@ -324,6 +325,7 @@ def init_db() -> None:
             ("is_euroix_member", "ALTER TABLE members ADD COLUMN is_euroix_member INTEGER NOT NULL DEFAULT 0"),
             ("router_vendor", "ALTER TABLE members ADD COLUMN router_vendor TEXT NOT NULL DEFAULT ''"),
             ("router_model", "ALTER TABLE members ADD COLUMN router_model TEXT NOT NULL DEFAULT ''"),
+            ("country", "ALTER TABLE members ADD COLUMN country TEXT NOT NULL DEFAULT ''"),
         ]
         for col, sql in member_migrations:
             if col not in existing_member_cols:

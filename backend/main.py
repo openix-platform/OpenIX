@@ -59,6 +59,7 @@ from router_fingerprint import (
     detect_vendor_from_mac,
     normalize_mac,
     probe_mikrotik_peer_macs_and_neighbors,
+    resolve_asn_country,
 )
 from notifier import DEFAULT_MAIL_TEMPLATES, emit_notification, render_email_template, send_mail_with_settings
 from security_ext import (
@@ -1624,7 +1625,12 @@ def test_notification_dispatch(admin=Depends(require_admin)):
 async def lookup_asn(asn: int, user=Depends(require_user)):
     if asn < 1:
         raise HTTPException(400, "Invalid ASN.")
-    return await ripestat_asn_lookup(asn)
+    res = await ripestat_asn_lookup(asn)
+    if isinstance(res, dict) and not res.get("country"):
+        cc = await asyncio.to_thread(resolve_asn_country, asn)
+        if cc:
+            res["country"] = cc
+    return res
 
 
 @app.get("/api/v1/peeringdb/ix")
@@ -1884,6 +1890,238 @@ async def import_from_euroix(body: EuroIxImportIn, request: Request, admin=Depen
 # ---------------------------------------------------------------------------
 # Dashboard & Real Traffic API
 # ---------------------------------------------------------------------------
+def _query_traffic_widget(
+    conn,
+    scope: str = "all",
+    time_range: str = "24h",
+    metric: str = "bits",
+    switch_id: int = 0,
+    member_id: int = 0,
+    interfaces: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    """Configurable real-time traffic aggregation for homepage & Page Builder widgets.
+
+    Scopes:
+      - `all`: Total aggregate throughput across all active non-loopback network interfaces
+      - `members`: Aggregate across member-assigned peering ports only
+      - `switch`: Specific switch/router (all non-loopback ports on that switch)
+      - `interfaces`: Explicit list of `switch_id:port_name` (or `port_name`) interfaces
+      - `member`: Specific member/ASN port
+    """
+    now = datetime.datetime.now(datetime.timezone.utc)
+    tr_key = time_range if time_range in ("24h", "7d", "30d", "1y") else "24h"
+    delta_map = {"24h": 1, "7d": 7, "30d": 30, "1y": 365}
+    bucket_map = {
+        "24h": "substr(ts, 1, 16)",
+        "7d": "substr(ts, 1, 13)",
+        "30d": "substr(ts, 1, 11) || printf('%02d', (CAST(substr(ts, 12, 2) AS INTEGER) / 4) * 4)",
+        "1y": "substr(ts, 1, 10)",
+    }
+    since = (now - datetime.timedelta(days=delta_map[tr_key])).isoformat()
+    bucket_expr = bucket_map[tr_key]
+    sc = (scope or "all").strip().lower()
+    met = "packets" if (metric or "").strip().lower() in ("packets", "pps") else "bits"
+    unit = "pps" if met == "packets" else "bps"
+    # Standard IMIX ~800 bytes/frame => 6400 bits/packet for packet-rate estimation when native pps absent
+    imix_bits = 6400.0
+
+    where_parts = ["ts >= ?", "LOWER(port_name) != 'lo'"]
+    params: list[Any] = [since]
+    scope_label = "All Network Interfaces"
+
+    if sc == "interfaces" and interfaces:
+        pair_clauses = []
+        clean_ifaces = [x.strip() for x in interfaces if x and x.strip()]
+        for item in clean_ifaces[:64]:
+            if ":" in item:
+                sw_s, pname = item.split(":", 1)
+                try:
+                    sw_num = int(sw_s)
+                    pair_clauses.append("(switch_id = ? AND port_name = ?)")
+                    params.extend([sw_num, pname])
+                except ValueError:
+                    pair_clauses.append("(port_name = ?)")
+                    params.append(item)
+            else:
+                pair_clauses.append("(port_name = ?)")
+                params.append(item)
+        if pair_clauses:
+            where_parts.append("(" + " OR ".join(pair_clauses) + ")")
+            scope_label = f"Selected Interfaces ({len(clean_ifaces)})"
+    elif sc == "switch" and switch_id:
+        where_parts.append("switch_id = ?")
+        where_parts.append("LOWER(port_name) NOT LIKE 'bridge%'")
+        params.append(int(switch_id))
+        sw_row = conn.execute("SELECT name FROM switches WHERE id=?", (int(switch_id),)).fetchone()
+        scope_label = sw_row["name"] if sw_row else f"Switch #{switch_id}"
+    elif sc == "member" and member_id:
+        where_parts.append("member_id = ?")
+        params.append(int(member_id))
+        m_row = conn.execute("SELECT asn, shortname FROM members WHERE id=?", (int(member_id),)).fetchone()
+        scope_label = f"AS{m_row['asn']} ({m_row['shortname']})" if m_row else f"Member #{member_id}"
+    elif sc == "members":
+        where_parts.append("member_id IS NOT NULL")
+        scope_label = "Member Peering Ports"
+    else:
+        # `all`: Sum ALL active physical & tunnel interfaces across the exchange (avoid double-counting virtual bridge aggregates)
+        has_non_bridge = conn.execute(
+            "SELECT 1 FROM traffic_samples WHERE ts >= ? AND LOWER(port_name) != 'lo' AND LOWER(port_name) NOT LIKE 'bridge%' AND (in_bps > 0 OR out_bps > 0) LIMIT 1",
+            (since,),
+        ).fetchone()
+        if has_non_bridge:
+            where_parts.append("LOWER(port_name) NOT LIKE 'bridge%'")
+        scope_label = "All Network Interfaces"
+
+    where_sql = " AND ".join(where_parts)
+    rows = conn.execute(
+        f"""SELECT bucket, SUM(avg_in) AS in_bps, SUM(avg_out) AS out_bps
+            FROM (
+                SELECT {bucket_expr} AS bucket, switch_id, port_name,
+                       AVG(in_bps) AS avg_in, AVG(out_bps) AS avg_out
+                FROM traffic_samples
+                WHERE {where_sql}
+                GROUP BY bucket, switch_id, port_name
+            )
+            GROUP BY bucket ORDER BY bucket ASC""",
+        tuple(params),
+    ).fetchall()
+
+    iface_count_row = conn.execute(
+        f"SELECT COUNT(DISTINCT switch_id || ':' || port_name) AS c FROM traffic_samples WHERE {where_sql}",
+        tuple(params),
+    ).fetchone()
+    active_ifaces = int(iface_count_row["c"]) if iface_count_row else 0
+
+    series = []
+    in_vals = []
+    out_vals = []
+    for r in rows:
+        ib = max(0.0, float(r["in_bps"] or 0.0))
+        ob = max(0.0, float(r["out_bps"] or 0.0))
+        iv = (ib / imix_bits) if met == "packets" else ib
+        ov = (ob / imix_bits) if met == "packets" else ob
+        in_vals.append(iv)
+        out_vals.append(ov)
+        b = str(r["bucket"] or "")
+        lbl = b[11:16] if tr_key == "24h" and len(b) >= 16 else (b[5:16] if len(b) >= 13 else b)
+        series.append({
+            "time": lbl,
+            "ts": b,
+            "in_bps": round(ib, 2),
+            "out_bps": round(ob, 2),
+            "in_val": round(iv, 2),
+            "out_val": round(ov, 2),
+            "in_gbps": round(ib / 1e9, 6),
+            "out_gbps": round(ob / 1e9, 6),
+        })
+
+    def _p95(vals: list[float]) -> float:
+        if not vals:
+            return 0.0
+        sv = sorted(vals)
+        return sv[min(len(sv) - 1, int(len(sv) * 0.95))]
+
+    return {
+        "scope": sc,
+        "scope_label": scope_label,
+        "range": tr_key,
+        "metric": met,
+        "unit": unit,
+        "active_interfaces": active_ifaces,
+        "has_real_data": len(series) > 0,
+        "current_in_bps": round(series[-1]["in_bps"], 2) if series else 0.0,
+        "current_out_bps": round(series[-1]["out_bps"], 2) if series else 0.0,
+        "peak_in_bps": round(max((s["in_bps"] for s in series), default=0.0), 2),
+        "peak_out_bps": round(max((s["out_bps"] for s in series), default=0.0), 2),
+        "current_in_val": round(in_vals[-1], 2) if in_vals else 0.0,
+        "current_out_val": round(out_vals[-1], 2) if out_vals else 0.0,
+        "peak_in_val": round(max(in_vals, default=0.0), 2),
+        "peak_out_val": round(max(out_vals, default=0.0), 2),
+        "avg_in_val": round(sum(in_vals) / len(in_vals), 2) if in_vals else 0.0,
+        "avg_out_val": round(sum(out_vals) / len(out_vals), 2) if out_vals else 0.0,
+        "p95_in_val": round(_p95(in_vals), 2),
+        "p95_out_val": round(_p95(out_vals), 2),
+        "series": series,
+    }
+
+
+@app.get("/api/v1/public/traffic-widget")
+def public_traffic_widget(
+    scope: str = "all",
+    range: str = "24h",
+    metric: str = "bits",
+    switch_id: int = 0,
+    member_id: int = 0,
+    interfaces: str = "",
+):
+    """Public live aggregate/selected-interface traffic graph data for homepage & Page Builder."""
+    conn = get_conn()
+    try:
+        iface_list = [x.strip() for x in (interfaces or "").split(",") if x.strip()]
+        res = _query_traffic_widget(
+            conn,
+            scope=scope,
+            time_range=range,
+            metric=metric,
+            switch_id=switch_id,
+            member_id=member_id,
+            interfaces=iface_list,
+        )
+        m_cnt = conn.execute("SELECT COUNT(*) AS c FROM members WHERE status='active'").fetchone()["c"]
+        res["members_count"] = int(m_cnt)
+        return res
+    finally:
+        conn.close()
+
+
+@app.get("/api/v1/admin/cms/traffic-sources")
+def admin_cms_traffic_sources(admin=Depends(require_admin)):
+    """List real switches, polled interfaces, and active members for Page Builder metric selector."""
+    conn = get_conn()
+    try:
+        switches = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, name, vendor, model, status FROM switches ORDER BY id ASC"
+            ).fetchall()
+        ]
+        sw_map = {s["id"]: s["name"] for s in switches}
+        since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)).isoformat()
+        raw_ifaces = conn.execute(
+            """SELECT switch_id, port_name,
+                      MAX(in_bps) AS peak_in_bps, MAX(out_bps) AS peak_out_bps,
+                      AVG(in_bps) AS avg_in_bps, AVG(out_bps) AS avg_out_bps,
+                      COUNT(*) AS samples
+               FROM traffic_samples
+               WHERE ts >= ? AND LOWER(port_name) != 'lo'
+               GROUP BY switch_id, port_name
+               ORDER BY (MAX(in_bps) + MAX(out_bps)) DESC
+               LIMIT 120""",
+            (since,),
+        ).fetchall()
+        interfaces = [
+            {
+                "key": f"{r['switch_id']}:{r['port_name']}",
+                "switch_id": r["switch_id"],
+                "switch_name": sw_map.get(r["switch_id"], f"Switch #{r['switch_id']}"),
+                "port_name": r["port_name"],
+                "peak_in_bps": round(float(r["peak_in_bps"] or 0.0), 2),
+                "peak_out_bps": round(float(r["peak_out_bps"] or 0.0), 2),
+                "samples": int(r["samples"] or 0),
+            }
+            for r in raw_ifaces
+        ]
+        members = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, asn, shortname, name FROM members WHERE status='active' ORDER BY asn ASC"
+            ).fetchall()
+        ]
+        return {"switches": switches, "interfaces": interfaces, "members": members}
+    finally:
+        conn.close()
+
+
 @app.get("/api/v1/public/overview")
 def public_overview():
     """Safe public corporate IXP homepage data — zero secrets, zero private switch IPs, zero member emails."""
@@ -1894,7 +2132,7 @@ def public_overview():
             dict(r)
             for r in conn.execute(
                 """SELECT asn, name, shortname, peering_policy, port_speed_mbps, rs_client,
-                          rpki_status, is_manrs_member, is_euroix_member, router_vendor, router_model, status
+                          rpki_status, is_manrs_member, is_euroix_member, router_vendor, router_model, country, status
                    FROM members WHERE status = 'active'
                    ORDER BY port_speed_mbps DESC, asn ASC"""
             ).fetchall()
@@ -1907,7 +2145,7 @@ def public_overview():
         ]
         sw_online = conn.execute("SELECT COUNT(*) AS c FROM switches WHERE status = 'online'").fetchone()["c"]
         sw_total = conn.execute("SELECT COUNT(*) AS c FROM switches").fetchone()["c"]
-        tr = _query_real_traffic(conn, "aggregate", 0, "24h")
+        tr = _query_traffic_widget(conn, scope="all", time_range="24h", metric="bits")
         total_cap = round(sum((m["port_speed_mbps"] or 0) for m in members) / 1000.0, 1)
         rpki_valid = sum(1 for m in members if (m.get("rpki_status") or "").lower() == "valid")
         rpki_pct = round((rpki_valid / len(members)) * 100.0, 1) if members else 0.0
@@ -1958,6 +2196,7 @@ def public_overview():
                 "peak_bps": tr.get("peak_in_bps", 0.0),
                 "has_real_traffic": bool(tr.get("has_real_data")),
             },
+            "traffic": tr,
             "facilities": facilities,
             "members_preview": members[:12],
         }
@@ -2182,6 +2421,7 @@ class MemberCreateIn(BaseModel):
     is_euroix_member: bool = False
     router_vendor: str = ""
     router_model: str = ""
+    country: str = ""
     status: str = "active"
     bgp_state: str = "Configured"
 
@@ -2369,6 +2609,9 @@ async def create_member(body: MemberCreateIn, request: Request, admin=Depends(re
         bgp_state_val = (body.bgp_state or "Configured").strip() or "Configured"
         rv = (body.router_vendor or "").strip().lower()
         rm = (body.router_model or "").strip()[:64]
+        cc = (body.country or "").strip().upper()[:2]
+        if not cc:
+            cc = await asyncio.to_thread(resolve_asn_country, body.asn)
         clean_mac = normalize_mac(body.mac_address) or body.mac_address.strip()
         if not rv and clean_mac:
             rv, det_model = await asyncio.to_thread(detect_vendor_from_mac, clean_mac, True)
@@ -2379,8 +2622,8 @@ async def create_member(body: MemberCreateIn, request: Request, admin=Depends(re
                (asn, name, shortname, org_type, peering_policy, ipv4, ipv6, mac_address, switch_id, port_name,
                 port_speed_mbps, rs_client, rpki_status, irr_as_set, max_prefix_v4, max_prefix_v6,
                 prefixes_v4, prefixes_v6, bgp_state, website, noc_email, is_manrs_member, is_euroix_member,
-                router_vendor, router_model, status, joined_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                router_vendor, router_model, country, status, joined_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 body.asn, body.name, body.shortname, body.org_type, body.peering_policy,
                 body.ipv4, body.ipv6, clean_mac, body.switch_id, body.port_name,
@@ -2388,7 +2631,7 @@ async def create_member(body: MemberCreateIn, request: Request, admin=Depends(re
                 body.irr_as_set or f"AS{body.asn}", body.max_prefix_v4, body.max_prefix_v6,
                 prefixes_v4, prefixes_v6, bgp_state_val, body.website, body.noc_email,
                 1 if body.is_manrs_member else 0, 1 if body.is_euroix_member else 0,
-                rv, rm, status_val, now_d,
+                rv, rm, cc, status_val, now_d,
             ),
         )
         conn.commit()
@@ -2437,6 +2680,9 @@ async def update_member(member_id: int, body: MemberCreateIn, request: Request, 
         bgp_state_val = (body.bgp_state or "Configured").strip() or "Configured"
         rv = (body.router_vendor or "").strip().lower()
         rm = (body.router_model or "").strip()[:64]
+        cc = (body.country or "").strip().upper()[:2]
+        if not cc:
+            cc = await asyncio.to_thread(resolve_asn_country, body.asn)
         clean_mac = normalize_mac(body.mac_address) or body.mac_address.strip()
         if not rv and clean_mac:
             rv, det_model = await asyncio.to_thread(detect_vendor_from_mac, clean_mac, True)
@@ -2448,7 +2694,7 @@ async def update_member(member_id: int, body: MemberCreateIn, request: Request, 
                    switch_id=?, port_name=?, port_speed_mbps=?, rs_client=?, rpki_status=?, irr_as_set=?,
                    max_prefix_v4=?, max_prefix_v6=?, prefixes_v4=?, prefixes_v6=?, bgp_state=?,
                    website=?, noc_email=?, is_manrs_member=?, is_euroix_member=?,
-                   router_vendor=?, router_model=?, status=?
+                   router_vendor=?, router_model=?, country=?, status=?
                WHERE id=?""",
             (
                 body.asn, body.name, body.shortname, body.org_type, body.peering_policy,
@@ -2457,7 +2703,7 @@ async def update_member(member_id: int, body: MemberCreateIn, request: Request, 
                 body.irr_as_set or f"AS{body.asn}", body.max_prefix_v4, body.max_prefix_v6,
                 prefixes_v4, prefixes_v6, bgp_state_val, body.website, body.noc_email,
                 1 if body.is_manrs_member else 0, 1 if body.is_euroix_member else 0,
-                rv, rm, status_val, member_id,
+                rv, rm, cc, status_val, member_id,
             ),
         )
         conn.commit()
@@ -2664,7 +2910,7 @@ async def admin_detect_member_routers(request: Request, force: bool = False, adm
         members = [
             dict(r)
             for r in conn.execute(
-                "SELECT id, asn, name, ipv4, ipv6, mac_address, router_vendor, router_model FROM members"
+                "SELECT id, asn, name, ipv4, ipv6, mac_address, router_vendor, router_model, country FROM members"
             ).fetchall()
         ]
     finally:
@@ -2705,6 +2951,7 @@ async def admin_detect_member_routers(request: Request, force: bool = False, adm
             mac = normalize_mac(nbr.get("mac") or m.get("mac_address") or "")
             existing_vendor = (m.get("router_vendor") or "").strip()
             existing_model = (m.get("router_model") or "").strip()
+            existing_country = (m.get("country") or "").strip().upper()
 
             vid, model = "", ""
             # Prefer live LLDP/CDP/MNDP platform/board string when present
@@ -2714,25 +2961,36 @@ async def admin_detect_member_routers(request: Request, force: bool = False, adm
             if not vid and mac:
                 vid, model = await asyncio.to_thread(detect_vendor_from_mac, mac, True)
 
+            new_country = existing_country
+            if not new_country and m.get("asn"):
+                new_country = await asyncio.to_thread(resolve_asn_country, int(m["asn"]))
+
             if vid:
                 detected += 1
-            # Update DB if newly discovered or forced (never erase a manually set vendor if auto-detect returned empty)
+            # Upgrade legacy LAA MAC incorrectly stored as 'linux' to 'private-localadmin'
+            upgrade_laa = (existing_vendor == "linux" and vid == "private-localadmin")
             new_mac = mac or (m.get("mac_address") or "")
-            new_vendor = vid if (force or not existing_vendor) and vid else existing_vendor
-            new_model = model if (force or not existing_model) and model else existing_model
-            if new_mac != (m.get("mac_address") or "") or new_vendor != existing_vendor or new_model != existing_model:
+            new_vendor = vid if (force or upgrade_laa or not existing_vendor) and vid else existing_vendor
+            new_model = model if (force or upgrade_laa or not existing_model) and model else existing_model
+            if (
+                new_mac != (m.get("mac_address") or "")
+                or new_vendor != existing_vendor
+                or new_model != existing_model
+                or new_country != existing_country
+            ):
                 conn.execute(
-                    "UPDATE members SET mac_address=?, router_vendor=?, router_model=? WHERE id=?",
-                    (new_mac, new_vendor, new_model, m["id"]),
+                    "UPDATE members SET mac_address=?, router_vendor=?, router_model=?, country=? WHERE id=?",
+                    (new_mac, new_vendor, new_model, new_country, m["id"]),
                 )
                 updated += 1
-            if new_vendor or new_mac:
+            if new_vendor or new_mac or new_country:
                 details.append({
                     "asn": m["asn"],
                     "name": m["name"],
                     "mac": new_mac,
                     "router_vendor": new_vendor,
                     "router_model": new_model,
+                    "country": new_country,
                 })
         conn.commit()
         invalidate_seo_cache()
@@ -3274,7 +3532,7 @@ def peering_matrix(
         all_members = []
         for r in conn.execute(
             """SELECT id, asn, name, shortname, peering_policy, rs_client, is_manrs_member, is_euroix_member,
-                      ipv4, ipv6, port_speed_mbps, router_vendor, router_model, noc_email
+                      ipv4, ipv6, port_speed_mbps, router_vendor, router_model, country, noc_email
                FROM members WHERE status='active' ORDER BY asn ASC"""
         ).fetchall():
             dm = dict(r)
@@ -3387,6 +3645,7 @@ def peering_matrix(
                 "port_speed_mbps": row_m.get("port_speed_mbps") or 0,
                 "router_vendor": row_m.get("router_vendor") or "",
                 "router_model": row_m.get("router_model") or "",
+                "country": row_m.get("country") or "",
                 "is_manrs_member": bool(row_m.get("is_manrs_member")),
                 "is_euroix_member": bool(row_m.get("is_euroix_member")),
                 "cells": cells,
@@ -3422,6 +3681,7 @@ def peering_matrix(
                     "policy": m["peering_policy"],
                     "router_vendor": m.get("router_vendor") or "",
                     "router_model": m.get("router_model") or "",
+                    "country": m.get("country") or "",
                     "is_manrs_member": bool(m.get("is_manrs_member")),
                     "is_euroix_member": bool(m.get("is_euroix_member")),
                 }

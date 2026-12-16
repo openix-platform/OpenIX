@@ -561,7 +561,7 @@ export default function MemberDetailPage() {
                   EURO-IX
                 </span>
               )}
-              <RouterVendorBadge vendor={m.router_vendor} model={m.router_model} size="sm" />
+              <RouterVendorBadge vendor={m.router_vendor} model={m.router_model} country={m.country} rsClient={m.rs_client} showRs size="sm" />
               {m.peering_policy && (
                 <span
                   className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${policyBadgeClass(

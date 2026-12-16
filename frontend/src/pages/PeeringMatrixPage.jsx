@@ -604,7 +604,7 @@ export default function PeeringMatrixPage() {
                             {row.shortname || row.name}
                           </span>
                         </Link>
-                        <RouterVendorBadge vendor={row.router_vendor} model={row.router_model} compact />
+                        <RouterVendorBadge vendor={row.router_vendor} model={row.router_model} country={row.country} rsClient={row.rs_client} showRs compact />
                         <MemberBadges isManrs={row.is_manrs_member} isEuroix={row.is_euroix_member} />
                         {Boolean(row.is_euroix_member) && (
                           <span

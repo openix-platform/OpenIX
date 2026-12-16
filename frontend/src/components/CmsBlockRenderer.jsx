@@ -29,10 +29,10 @@ import {
   Waypoints,
   Zap,
 } from "lucide-react";
-import { formatPortSpeed } from "../lib/format";
+import { formatBitsPerSec, formatPortSpeed } from "../lib/format";
 import ExchangeBadges from "./ExchangeBadges";
 import MemberBadges from "./MemberBadges";
-import RouterVendorBadge from "./RouterVendorBadge";
+import RouterVendorBadge, { AsnIconStrip } from "./RouterVendorBadge";
 
 const TrafficChart = lazy(() => import("./TrafficChart"));
 
@@ -567,6 +567,240 @@ function HeroSliderBlock({ props, design, lang, overview, editorMode }) {
 }
 
 /* -------------------------------------------------------------------------
+   CONFIGURABLE LIVE AGGREGATE / INTERFACE NETWORK TRAFFIC WIDGET
+   ------------------------------------------------------------------------- */
+function formatMetricRate(val, metric = "bits") {
+  const n = Number(val || 0);
+  if (metric === "packets") {
+    if (!Number.isFinite(n) || n <= 0) return "0 pps";
+    if (n >= 1e9) return `${(n / 1e9).toFixed(2)} Gpps`;
+    if (n >= 1e6) return `${(n / 1e6).toFixed(2)} Mpps`;
+    if (n >= 1e3) return `${(n / 1e3).toFixed(1)} Kpps`;
+    return `${Math.round(n)} pps`;
+  }
+  return formatBitsPerSec(n);
+}
+
+function LiveTrafficWidgetBlock({ p, design, lang, overview, me, editorMode, cardRad, btnRad }) {
+  const isTr = (lang || "en").toLowerCase().startsWith("tr");
+  const primary = design?.primary_color === "#059669" ? "#047857" : (design?.primary_color || "#047857");
+  const scope = p.metric_scope || "all";
+  const metric = p.metric_type === "packets" ? "packets" : "bits";
+  const defaultRange = ["24h", "7d", "30d", "1y"].includes(p.default_range) ? p.default_range : "24h";
+  const selectedInterfaces = Array.isArray(p.selected_interfaces) ? p.selected_interfaces : [];
+  const switchId = p.switch_id ? String(p.switch_id) : "";
+  const memberId = p.member_id ? String(p.member_id) : "";
+
+  const [range, setRange] = useState(defaultRange);
+  const [liveData, setLiveData] = useState(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setRange(defaultRange);
+  }, [defaultRange]);
+
+  const ifaceParam = selectedInterfaces.join(",");
+  const canUseBootstrap = scope === "all" && metric === "bits" && range === "24h" && Boolean(overview?.traffic?.series);
+
+  useEffect(() => {
+    if (canUseBootstrap) {
+      setLiveData(overview.traffic);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    const qs = new URLSearchParams({ scope, range, metric });
+    if (scope === "switch" && switchId) qs.set("switch_id", switchId);
+    if (scope === "member" && memberId) qs.set("member_id", memberId);
+    if (scope === "interfaces" && ifaceParam) qs.set("interfaces", ifaceParam);
+    fetch(`/api/v1/public/traffic-widget?${qs.toString()}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && d) setLiveData(d);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scope, range, metric, switchId, memberId, ifaceParam, canUseBootstrap, overview]);
+
+  const data = liveData || overview?.traffic || null;
+  const stats = overview?.stats || {};
+  const membersCount = data?.members_count ?? stats.members_count ?? 0;
+  const curIn = metric === "packets" ? data?.current_in_val : data?.current_in_bps;
+  const curOut = metric === "packets" ? data?.current_out_val : data?.current_out_bps;
+  const peakIn = metric === "packets" ? data?.peak_in_val : data?.peak_in_bps;
+  const peakOut = metric === "packets" ? data?.peak_out_val : data?.peak_out_bps;
+
+  const scopePill =
+    scope === "interfaces"
+      ? `${isTr ? "Seçili Arayüzler" : "Selected Interfaces"} (${selectedInterfaces.length})`
+      : scope === "switch"
+      ? data?.scope_label || (isTr ? "Seçili Switch" : "Selected Switch")
+      : scope === "member"
+      ? data?.scope_label || (isTr ? "Seçili Üye" : "Selected Member")
+      : scope === "members"
+      ? isTr
+        ? "Üye Peering Portları"
+        : "Member Peering Ports"
+      : `${isTr ? "Tüm Ağ Arayüzleri" : "All Network Interfaces"}${data?.active_interfaces ? ` (${data.active_interfaces})` : ""}`;
+
+  const ranges = [
+    { id: "24h", label: "24h" },
+    { id: "7d", label: "7d" },
+    { id: "30d", label: "30d" },
+    { id: "1y", label: "1y" },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="space-y-1 max-w-2xl">
+          {pickLang(p, "eyebrow", lang) && (
+            <div className="text-[11px] font-bold uppercase tracking-[0.14em]" style={{ color: primary }}>
+              {pickLang(p, "eyebrow", lang)}
+            </div>
+          )}
+          <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+            {pickLang(p, "title", lang) || (isTr ? "Genel Ağ Trafiği" : "Aggregate Network Traffic")}
+          </h2>
+          {pickLang(p, "subtitle", lang) && (
+            <p className="text-xs sm:text-sm text-slate-600">{pickLang(p, "subtitle", lang)}</p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-mono font-semibold text-slate-700">
+            <Activity className="h-3.5 w-3.5" style={{ color: primary }} />
+            <span>{scopePill}</span>
+          </span>
+          {p.showRangePicker !== false && (
+            <div className="inline-flex items-center rounded-md border border-slate-200 bg-white p-0.5 text-[11px] font-mono font-semibold">
+              {ranges.map((r) => {
+                const active = range === r.id;
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => setRange(r.id)}
+                    style={active ? { backgroundColor: primary } : undefined}
+                    className={`px-2.5 py-1 rounded transition-colors ${
+                      active ? "text-white" : "text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    {r.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {p.showStats !== false && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className={`${cardRad} border border-slate-200 bg-white p-4 shadow-sm`}>
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              {isTr ? "Anlık Giriş (Inbound)" : "Current Inbound"}
+            </div>
+            <div className="mt-1 text-lg sm:text-xl font-mono font-bold text-emerald-700" data-no-translate="1">
+              {formatMetricRate(curIn, metric)}
+            </div>
+          </div>
+          <div className={`${cardRad} border border-slate-200 bg-white p-4 shadow-sm`}>
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              {isTr ? "Anlık Çıkış (Outbound)" : "Current Outbound"}
+            </div>
+            <div className="mt-1 text-lg sm:text-xl font-mono font-bold text-sky-700" data-no-translate="1">
+              {formatMetricRate(curOut, metric)}
+            </div>
+          </div>
+          <div className={`${cardRad} border border-slate-200 bg-white p-4 shadow-sm`}>
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              {isTr ? `Tepe Giriş (${range})` : `Peak Inbound (${range})`}
+            </div>
+            <div className="mt-1 text-lg sm:text-xl font-mono font-bold text-slate-900" data-no-translate="1">
+              {formatMetricRate(peakIn, metric)}
+            </div>
+          </div>
+          <div className={`${cardRad} border border-slate-200 bg-white p-4 shadow-sm`}>
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              {isTr ? `Tepe Çıkış (${range})` : `Peak Outbound (${range})`}
+            </div>
+            <div className="mt-1 text-lg sm:text-xl font-mono font-bold text-slate-900" data-no-translate="1">
+              {formatMetricRate(peakOut, metric)}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className={`${cardRad} border border-slate-200 bg-white p-4 sm:p-5 shadow-sm`}>
+        <Suspense
+          fallback={
+            <div className="h-[290px] flex items-center justify-center text-xs text-slate-400">
+              Loading live telemetry...
+            </div>
+          }
+        >
+          <div className={loading ? "opacity-60 transition-opacity" : ""}>
+            <TrafficChart
+              data={data}
+              unit={metric === "packets" ? "pps" : "bps"}
+              height={290}
+              showStats={false}
+            />
+          </div>
+        </Suspense>
+      </div>
+
+      {p.showDirectoryCta !== false && (
+        <div className={`${cardRad} border border-slate-200 bg-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs shadow-sm`}>
+          <div className="flex flex-wrap items-center gap-4 text-slate-600">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
+              <Network className="h-4 w-4" style={{ color: primary }} />
+              {isTr ? "Bağlı Ağlar:" : "Connected Networks:"}{" "}
+              <strong className="font-mono">{membersCount}</strong>
+            </span>
+            {stats.total_capacity_gbps > 0 && (
+              <span className="hidden sm:inline text-slate-500 font-mono">
+                {stats.total_capacity_gbps} Gbps {isTr ? "tahsisli kapasite" : "allocated capacity"}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <ActionLink
+              disabled={editorMode}
+              href="/statistics/ixp"
+              className={`inline-flex items-center gap-1.5 border border-slate-300 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-800 ${btnRad}`}
+            >
+              {isTr ? "Detaylı İstatistikler" : "Full Statistics"}
+            </ActionLink>
+            <ActionLink
+              disabled={editorMode}
+              href={me ? "/members" : "/login"}
+              style={{ backgroundColor: primary }}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white hover:opacity-95 ${btnRad}`}
+            >
+              {me
+                ? isTr
+                  ? `Bağlı Ağları Gör (${membersCount})`
+                  : `View Connected Networks (${membersCount})`
+                : isTr
+                ? "Üye Dizini İçin Giriş Yap"
+                : "Sign In for Member Directory"}
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </ActionLink>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------
    INDIVIDUAL WIDGET RENDERER (14 Block Types)
    ------------------------------------------------------------------------- */
 function SingleBlock({ block, design, lang, overview, me, editorMode }) {
@@ -846,10 +1080,12 @@ function SingleBlock({ block, design, lang, overview, me, editorMode }) {
                 <div key={m.asn} className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2 shadow-sm text-xs">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="font-mono font-bold" style={{ color: primary }} data-no-translate="1">AS{m.asn}</div>
+                      <div className="flex items-center gap-1.5">
+                        <AsnIconStrip country={m.country} vendor={m.router_vendor} model={m.router_model} rsClient={m.rs_client} size="xs" />
+                        <span className="font-mono font-bold" style={{ color: primary }} data-no-translate="1">AS{m.asn}</span>
+                      </div>
                       <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                         <span className="font-bold text-slate-900 truncate" data-no-translate="1">{m.shortname || m.name}</span>
-                        <RouterVendorBadge vendor={m.router_vendor} model={m.router_model} compact />
                         <MemberBadges isManrs={m.is_manrs_member} />
                       </div>
                     </div>
@@ -896,11 +1132,15 @@ function SingleBlock({ block, design, lang, overview, me, editorMode }) {
                 ) : (
                   filteredMembers.map((m) => (
                     <tr key={m.asn} className="hover:bg-slate-50/80">
-                      <td className="px-4 py-3 font-mono font-bold text-slate-900" data-no-translate="1">AS{m.asn}</td>
+                      <td className="px-4 py-3 whitespace-nowrap" data-no-translate="1">
+                        <div className="inline-flex items-center gap-2">
+                          <AsnIconStrip country={m.country} vendor={m.router_vendor} model={m.router_model} rsClient={m.rs_client} size="sm" />
+                          <span className="font-mono font-bold text-slate-900">AS{m.asn}</span>
+                        </div>
+                      </td>
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-semibold text-slate-900" data-no-translate="1">{m.shortname || m.name}</span>
-                          <RouterVendorBadge vendor={m.router_vendor} model={m.router_model} compact />
                           <MemberBadges isManrs={m.is_manrs_member} />
                         </div>
                       </td>
@@ -982,15 +1222,16 @@ function SingleBlock({ block, design, lang, overview, me, editorMode }) {
 
     case "live_traffic_widget":
       return (
-        <div className={`${cardRad} border border-slate-200 bg-white p-5 space-y-3`}>
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900">{pickLang(p, "title", lang) || (isTr ? "Canlı Toplam IXP Trafiği" : "Live Aggregate IXP Traffic")}</h3>
-            <span className="text-[11px] font-mono text-slate-500">24h</span>
-          </div>
-          <Suspense fallback={<div className="h-[260px] flex items-center justify-center text-xs text-slate-400">Loading chart...</div>}>
-            <TrafficChart data={overview?.traffic} height={260} showStats={p.showStats !== false} />
-          </Suspense>
-        </div>
+        <LiveTrafficWidgetBlock
+          p={p}
+          design={design}
+          lang={lang}
+          overview={overview}
+          me={me}
+          editorMode={editorMode}
+          cardRad={cardRad}
+          btnRad={btnRad}
+        />
       );
 
     case "cta_banner": {

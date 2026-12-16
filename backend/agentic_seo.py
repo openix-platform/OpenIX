@@ -68,7 +68,7 @@ def _load_public_snapshot() -> dict[str, Any]:
             for r in conn.execute(
                 """SELECT id, asn, name, shortname, ipv4, ipv6, port_speed_mbps, peering_policy,
                           rs_client, rpki_status, is_manrs_member, is_euroix_member,
-                          router_vendor, router_model, website, status
+                          router_vendor, router_model, country, website, status
                    FROM members WHERE status='active' ORDER BY port_speed_mbps DESC, asn ASC LIMIT 250"""
             ).fetchall()
         ]

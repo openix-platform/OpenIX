@@ -550,15 +550,24 @@ def build_default_home_layout(s: dict[str, Any]) -> list[dict[str, Any]]:
             "columns": [
                 [
                     {
-                        "id": "blk-live-networks",
-                        "type": "live_networks",
+                        "id": "blk-live-traffic",
+                        "type": "live_traffic_widget",
                         "props": {
-                            "eyebrow": "Member Ecosystem",
-                            "eyebrow_tr": "Üye Ekosistemi",
-                            "title": "Connected Networks",
-                            "title_tr": "Bağlı Ağlar",
-                            "subtitle": f"Active autonomous systems peering over {short}. Sign in to open the interactive Peering Matrix.",
-                            "subtitle_tr": f"{short} üzerinde aktif olarak trafik değişimi yapan otonom sistemler. Tam peering matrisi için giriş yapın.",
+                            "eyebrow": "Live Fabric Telemetry",
+                            "eyebrow_tr": "Canlı Ağ Telemetrisi",
+                            "title": "Aggregate Network Traffic",
+                            "title_tr": "Genel Ağ Trafiği",
+                            "subtitle": f"Real-time combined throughput across all active interfaces on {short}.",
+                            "subtitle_tr": f"{short} üzerindeki tüm aktif arayüzlerden geçen anlık toplam ağ trafiği.",
+                            "metric_scope": "all",
+                            "metric_type": "bits",
+                            "default_range": "24h",
+                            "selected_interfaces": [],
+                            "switch_id": "",
+                            "member_id": "",
+                            "showStats": True,
+                            "showRangePicker": True,
+                            "showDirectoryCta": True,
                         },
                     }
                 ]

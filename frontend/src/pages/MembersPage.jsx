@@ -6,7 +6,7 @@ import { formatBitsPerSec, formatPortSpeed } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { useAlerts } from "../lib/alerts";
 import MemberBadges from "../components/MemberBadges";
-import RouterVendorBadge, { ROUTER_VENDOR_OPTIONS } from "../components/RouterVendorBadge";
+import RouterVendorBadge, { AsnIconStrip, CountryFlag, ROUTER_VENDOR_OPTIONS } from "../components/RouterVendorBadge";
 
 const EMPTY_FORM = {
   asn: "",
@@ -33,6 +33,7 @@ const EMPTY_FORM = {
   bgp_state: "Configured",
   router_vendor: "",
   router_model: "",
+  country: "",
   is_manrs_member: false,
   is_euroix_member: false,
 };
@@ -141,6 +142,7 @@ export default function MembersPage() {
       bgp_state: m.bgp_state || "Configured",
       router_vendor: m.router_vendor || "",
       router_model: m.router_model || "",
+      country: m.country || "",
       is_manrs_member: Boolean(m.is_manrs_member),
       is_euroix_member: Boolean(m.is_euroix_member),
     });
@@ -209,6 +211,7 @@ export default function MembersPage() {
         prefixes_v4: d.prefixes_v4 || 0,
         prefixes_v6: d.prefixes_v6 || 0,
         rpki_status: d.rpki_status || "unknown",
+        country: d.country || f.country,
       }));
     } catch (ex) {
       setErr(ex.message);
@@ -236,6 +239,7 @@ export default function MembersPage() {
       bgp_state: form.bgp_state || "Configured",
       router_vendor: form.router_vendor || "",
       router_model: (form.router_model || "").trim(),
+      country: (form.country || "").trim().toUpperCase().slice(0, 2),
     };
     try {
       if (editId) {
@@ -573,6 +577,7 @@ export default function MembersPage() {
                   )}
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <AsnIconStrip country={m.country} vendor={m.router_vendor} model={m.router_model} rsClient={m.rs_client} size="sm" />
                       <Link to={`/members/${m.id}`} className="font-mono font-bold text-sky-700 hover:underline" data-no-translate="1">
                         AS{m.asn}
                       </Link>
@@ -590,9 +595,13 @@ export default function MembersPage() {
                 </span>
               </div>
 
-              {(m.router_vendor || m.is_manrs_member || m.is_euroix_member) && (
+              {(m.is_manrs_member || m.is_euroix_member || m.router_model) && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <RouterVendorBadge vendor={m.router_vendor} model={m.router_model} size="sm" />
+                  {m.router_model && (
+                    <span className="text-[10.5px] font-mono text-slate-500 bg-slate-50 border border-slate-200 rounded px-1.5 py-0.5" data-no-translate="1">
+                      {m.router_model}
+                    </span>
+                  )}
                   <MemberBadges isManrs={m.is_manrs_member} isEuroix={m.is_euroix_member} />
                 </div>
               )}
@@ -692,11 +701,15 @@ export default function MembersPage() {
                       <input type="checkbox" checked={selectedIds.has(m.id)} onChange={() => toggleSelect(m.id)} />
                     </td>
                   )}
-                  <td className="px-4 py-3 font-mono font-bold text-sky-700" data-no-translate="1"><Link to={`/members/${m.id}`} className="hover:underline">AS{m.asn}</Link></td>
+                  <td className="px-4 py-3 whitespace-nowrap" data-no-translate="1">
+                    <div className="inline-flex items-center gap-2">
+                      <AsnIconStrip country={m.country} vendor={m.router_vendor} model={m.router_model} rsClient={m.rs_client} size="sm" />
+                      <Link to={`/members/${m.id}`} className="font-mono font-bold text-sky-700 hover:underline">AS{m.asn}</Link>
+                    </div>
+                  </td>
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Link to={`/members/${m.id}`} className="font-semibold text-slate-900 hover:text-sky-700" data-no-translate="1">{m.shortname}</Link>
-                      <RouterVendorBadge vendor={m.router_vendor} model={m.router_model} size="sm" />
                       <MemberBadges isManrs={m.is_manrs_member} isEuroix={m.is_euroix_member} />
                       {memberStatusBadge(m.status)}
                     </div>
@@ -888,9 +901,22 @@ export default function MembersPage() {
                   ))}
                 </select>
               </div>
-              <div className="sm:col-span-3">
+              <div className="sm:col-span-2">
                 <label className="block font-medium mb-1">Router Model / Version <span className="text-slate-400 font-normal">(optional)</span></label>
-                <input value={form.router_model} onChange={(e) => setForm({ ...form, router_model: e.target.value })} placeholder="e.g. CCR2216, Proxmox VE, Ubuntu 24.04" className="w-full h-9 rounded border border-slate-200 px-2.5" />
+                <input value={form.router_model} onChange={(e) => setForm({ ...form, router_model: e.target.value })} placeholder="e.g. CCR2216, MX204, Proxmox VE" className="w-full h-9 rounded border border-slate-200 px-2.5" />
+              </div>
+              <div>
+                <label className="flex items-center justify-between gap-2 font-medium mb-1">
+                  <span>Country (ISO-2)</span>
+                  {form.country && <CountryFlag country={form.country} size="sm" />}
+                </label>
+                <input
+                  value={form.country}
+                  maxLength={2}
+                  onChange={(e) => setForm({ ...form, country: e.target.value.toUpperCase() })}
+                  placeholder="TR, DE, NL, US..."
+                  className="w-full h-9 rounded border border-slate-200 px-2.5 font-mono uppercase"
+                />
               </div>
             </div>
 
