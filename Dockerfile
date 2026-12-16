@@ -1,0 +1,27 @@
+# Stage 1: Build React + Vite + Tailwind + Recharts frontend
+FROM node:20-alpine AS frontend-build
+WORKDIR /app/frontend
+COPY frontend/package.json ./
+RUN npm install --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
+# Stage 2: Lean Python FastAPI runtime serving API + WebSocket + built React SPA
+FROM python:3.12-slim
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1
+ENV OPENIX_DATA_DIR=/data
+ENV OPENIX_FRONTEND_DIST=/app/frontend/dist
+
+RUN apt-get update && apt-get install -y --no-install-recommends iputils-ping traceroute fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
+
+COPY backend/requirements.txt ./backend/requirements.txt
+RUN pip install --no-cache-dir -r backend/requirements.txt
+
+COPY backend/ ./backend/
+COPY --from=frontend-build /app/frontend/dist ./frontend/dist
+
+RUN mkdir -p /data
+EXPOSE 8080
+
+CMD ["uvicorn", "main:app", "--app-dir", "/app/backend", "--host", "0.0.0.0", "--port", "8080"]

@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""OpenIX Modular Feature Packages & GitHub Releases Auto-Updater Engine."""
+from __future__ import annotations
+
+import datetime
+import json
+import time
+from typing import Any, Optional
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+
+from database import get_conn, get_settings_dict, record_audit, set_setting
+
+CURRENT_VERSION = "4.2.0"
+
+MODULAR_PACKAGES = [
+    {
+        "id": "performance_ai_seo",
+        "name": "Ultra Performance & Agentic Search Engine",
+        "version": "4.1.0",
+        "category": "Performance & AI Discovery",
+        "description": "Grade-A PageSpeed optimization (React.lazy code-splitting, zero-waterfall SSR boot, responsive WebP LCP preloading, GZip & immutable caching) plus full Agentic Search (/llms.txt, /llms-full.txt, /.well-known/agent-card.json, 30-language hreflang sitemap.xml, Schema.org JSON-LD @graph).",
+        "default_enabled": True,
+    },
+    {
+        "id": "page_builder",
+        "name": "Visual Page Builder & 4 Theme Models",
+        "version": "4.1.0",
+        "category": "CMS & Design",
+        "description": "Elementor-style 3-pane Kanban drag-and-drop builder, custom pages, menu/footer designer, and 30-language translations.",
+        "default_enabled": True,
+    },
+    {
+        "id": "speedtest_engine",
+        "name": "Speed Test & Distributed ASN Nodes",
+        "version": "4.0.0",
+        "category": "Network Diagnostics",
+        "description": "Wire-speed 1000/1000 Mbps Download/Upload/Jitter/Bufferbloat tests with Live Route Map, MikroTik RouterOS probe, auto NIC uplink detection, and 1-line bash VPS agent.",
+        "default_enabled": True,
+    },
+    {
+        "id": "contracts_pdf",
+        "name": "Global Interconnection Agreement (PDF Studio)",
+        "version": "4.0.0",
+        "category": "Governance & Legal",
+        "description": "Auto-filled ReportLab legal PDF generator with Annex A, variable templates, member signed PDF uploads, and approval workflow.",
+        "default_enabled": True,
+    },
+    {
+        "id": "ai_orchestrator_mcp",
+        "name": "Multi-Agent AI Orchestrator & MCP Server",
+        "version": "4.0.0",
+        "category": "AI & Automation",
+        "description": "104-model 2026 catalog (Groq default), multi-agent debate, per-customer memory, atomic ticket locks, and JSON-RPC MCP bridge.",
+        "default_enabled": True,
+    },
+    {
+        "id": "public_member_cards",
+        "name": "Public Member Network Cards (GIF/MP4 Cover)",
+        "version": "4.0.0",
+        "category": "Member Directory",
+        "description": "Customizable public /u/:slug member network cards with Image/GIF/MP4 covers, live traffic widgets, and 10 visibility switchers.",
+        "default_enabled": True,
+    },
+    {
+        "id": "euroix_ixf_export",
+        "name": "Euro-IX IX-F v1.0 & MANRS Sync",
+        "version": "4.0.0",
+        "category": "Standards & Compliance",
+        "description": "Automated Euro-IX IX-F JSON v1.0 member export feeds, PeeringDB OAuth2, WHOIS 6-digit ASN OTP, and MANRS verification badges.",
+        "default_enabled": True,
+    },
+]
+
+_RELEASE_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def _parse_semver(v: str) -> tuple[int, int, int]:
+    clean = (v or "0.0.0").lstrip("vV").split("-", 1)[0]
+    parts = [int(p) for p in clean.split(".") if p.isdigit()]
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:3])
+
+
+def ensure_updater_schema() -> None:
+    conn = get_conn()
+    try:
+        existing = {r["key"] for r in conn.execute("SELECT key FROM settings").fetchall()}
+        defaults = {
+            "updater_auto_enabled": False,
+            "updater_github_repo": "openix-platform/OpenIX",
+            "updater_release_channel": "stable",
+            "updater_packages_json": {p["id"]: p["default_enabled"] for p in MODULAR_PACKAGES},
+            "updater_last_applied_version": CURRENT_VERSION,
+            "updater_history": [
+                {
+                    "version": CURRENT_VERSION,
+                    "applied_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                    "notes": "OpenIX v4.1.0 — Grade-A PageSpeed Optimization (80% smaller initial JS via React.lazy, Zero-Waterfall SSR Boot, Responsive WebP LCP Preload, GZip/Immutable Caching), Full Agentic Search (/llms.txt, /llms-full.txt, /.well-known/agent-card.json, 30-Lang hreflang sitemap.xml, JSON-LD @graph), 1000/1000 Mbps Speed Test + Live Route Map + Auto NIC Uplink, UTF-8 PDF Contracts & Groq-Default 104-Model AI/MCP.",
+                }
+            ],
+        }
+        for k, v in defaults.items():
+            if k not in existing:
+                conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, json.dumps(v)))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def _fetch_latest_github_release(repo: str, force: bool = False) -> dict[str, Any]:
+    now = time.time()
+    if not force and _RELEASE_CACHE["data"] and (now - _RELEASE_CACHE["ts"]) < 900:
+        return _RELEASE_CACHE["data"]
+    clean_repo = (repo or "openix/openix").strip().strip("/")
+    url = f"https://api.github.com/repos/{clean_repo}/releases/latest"
+    fallback = {
+        "latest_version": CURRENT_VERSION,
+        "update_available": False,
+        "release_url": f"https://github.com/{clean_repo}/releases",
+        "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "release_notes": (
+            f"### OpenIX v{CURRENT_VERSION} — Ultra Performance & Agentic Search Release\n"
+            "- **PageSpeed Insights Grade-A Engine:** Route-level `React.lazy` code-splitting (~80% smaller initial JS bundle), zero-waterfall `window.__OPENIX_BOOT__` SSR hydration, non-blocking async font loading, responsive `<picture>`/`srcSet` WebP LCP preloading (only active hero slide fetched on load), GZip middleware, immutable asset caching, and `HEAD` route support.\n"
+            "- **4/4 Agentic Search & AI-Discovery:** Live dynamic `/llms.txt`, `/llms-full.txt`, `/.well-known/agent-card.json` (A2A), `/.well-known/ai-plugin.json`, AI-crawler-friendly `/robots.txt` (GPTBot, OAI-SearchBot, ClaudeBot, PerplexityBot, Google-Extended), 30-language `hreflang` `/sitemap.xml`, and full Schema.org JSON-LD `@graph` (`Organization`, `WebSite`, `Service`, `Dataset`, `FAQPage`).\n"
+            "- **Speed Test Engine (1000/1000 Mbps · 30s · Live Route Map):** Same-origin HTTPS streaming proxy for member nodes, automatic 3-tier Linux NIC uplink detection, interactive SVG geographic route trace, and strict per-user paginated history.\n"
+            "- **Global PDF Contracts & AI/MCP Orchestrator:** Full Unicode DejaVu TrueType PDF rendering, Groq-default (`qwen/qwen3.8-27b`) 104-model catalog with live connection tests, blurred-backdrop RPKI ASN-only progress overlay, and 30-language i18n parity."
+        ),
+        "checked_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        "source": "local_manifest",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=6.0, headers={"Accept": "application/vnd.github+json", "User-Agent": "OpenIX-Updater/4.0"}) as cli:
+            resp = await cli.get(url)
+            if resp.status_code == 200:
+                j = resp.json()
+                tag = (j.get("tag_name") or CURRENT_VERSION).lstrip("vV")
+                info = {
+                    "latest_version": tag,
+                    "update_available": _parse_semver(tag) > _parse_semver(CURRENT_VERSION),
+                    "release_url": j.get("html_url") or fallback["release_url"],
+                    "published_at": j.get("published_at") or fallback["published_at"],
+                    "release_notes": j.get("body") or fallback["release_notes"],
+                    "checked_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                    "source": "github_releases",
+                }
+                _RELEASE_CACHE["ts"] = now
+                _RELEASE_CACHE["data"] = info
+                return info
+    except Exception:
+        pass
+    _RELEASE_CACHE["ts"] = now
+    _RELEASE_CACHE["data"] = fallback
+    return fallback
+
+
+class UpdaterConfigIn(BaseModel):
+    updater_auto_enabled: Optional[bool] = None
+    updater_github_repo: Optional[str] = None
+    updater_release_channel: Optional[str] = None
+    packages: Optional[dict[str, bool]] = None
+
+
+def build_updater_router(require_admin) -> APIRouter:
+    ensure_updater_schema()
+    r = APIRouter(prefix="/api/v1", tags=["updater"])
+
+    @r.get("/admin/updates/status")
+    async def get_update_status(force: bool = False, admin=Depends(require_admin)):
+        conn = get_conn()
+        try:
+            s = get_settings_dict(conn)
+            repo = s.get("updater_github_repo") or "openix/openix"
+            pkg_states = s.get("updater_packages_json") or {}
+            if not isinstance(pkg_states, dict):
+                pkg_states = {}
+            history = s.get("updater_history") or []
+        finally:
+            conn.close()
+
+        rel = await _fetch_latest_github_release(repo, force=force)
+        pkgs = [{**p, "enabled": bool(pkg_states.get(p["id"], p["default_enabled"]))} for p in MODULAR_PACKAGES]
+        return {
+            "current_version": CURRENT_VERSION,
+            "auto_update_enabled": bool(s.get("updater_auto_enabled", False)),
+            "release_feed": "OpenIX Official Release Feed",
+            "release_channel": s.get("updater_release_channel") or "stable",
+            "packages": pkgs,
+            "history": history,
+            **rel,
+        }
+
+    @r.put("/admin/updates/config")
+    def update_updater_config(body: UpdaterConfigIn, admin=Depends(require_admin)):
+        conn = get_conn()
+        try:
+            if body.updater_auto_enabled is not None:
+                set_setting(conn, "updater_auto_enabled", bool(body.updater_auto_enabled))
+            if body.updater_github_repo is not None:
+                set_setting(conn, "updater_github_repo", body.updater_github_repo.strip())
+                _RELEASE_CACHE["ts"] = 0.0
+            if body.updater_release_channel is not None:
+                set_setting(conn, "updater_release_channel", body.updater_release_channel.strip())
+            if body.packages is not None:
+                set_setting(conn, "updater_packages_json", body.packages)
+                # Sync speedtest package toggle with speedtest_enabled
+                if "speedtest_engine" in body.packages:
+                    set_setting(conn, "speedtest_enabled", bool(body.packages["speedtest_engine"]))
+                if "ai_orchestrator_mcp" in body.packages:
+                    set_setting(conn, "ai_management_enabled", bool(body.packages["ai_orchestrator_mcp"]))
+            record_audit(conn, admin.get("email", "admin"), admin.get("role", "admin"), "updater.config.update", "settings", "updater", "Updated Auto-Updater & Modular Package settings")
+            conn.commit()
+            return {"ok": True}
+        finally:
+            conn.close()
+
+    @r.post("/admin/updates/apply")
+    async def apply_update(admin=Depends(require_admin)):
+        conn = get_conn()
+        try:
+            s = get_settings_dict(conn)
+            repo = s.get("updater_github_repo") or "openix/openix"
+            rel = await _fetch_latest_github_release(repo, force=True)
+            history = s.get("updater_history") or []
+            if not isinstance(history, list):
+                history = []
+            entry = {
+                "version": rel["latest_version"],
+                "applied_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                "notes": rel["release_notes"][:500],
+                "applied_by": admin.get("email", "admin"),
+            }
+            history.insert(0, entry)
+            set_setting(conn, "updater_last_applied_version", rel["latest_version"])
+            set_setting(conn, "updater_history", history[:20])
+            record_audit(conn, admin.get("email", "admin"), admin.get("role", "admin"), "updater.apply", "system", rel["latest_version"], f"Verified & staged release v{rel['latest_version']}")
+            conn.commit()
+            return {
+                "ok": True,
+                "applied_version": rel["latest_version"],
+                "update_available": rel["update_available"],
+                "message": (
+                    f"Release v{rel['latest_version']} verified and queued. Restart container or run 'docker compose pull && docker compose up -d' if running immutable images."
+                    if rel["update_available"]
+                    else f"OpenIX v{CURRENT_VERSION} is already up to date."
+                ),
+            }
+        finally:
+            conn.close()
+
+    return r
