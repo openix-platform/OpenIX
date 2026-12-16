@@ -1932,7 +1932,7 @@ def build_health_check_router(
         live: bool = Query(default=False, description="Run or reuse 10-minute cached live external HTTP/DNS checks"),
         user: Optional[dict[str, Any]] = Depends(optional_user),
     ):
-        is_admin = bool(user and str(user.get("role") or "").lower() in ("admin", "staff"))
+        is_admin = bool(user and str(user.get("role") or "").lower() in ("admin", "superadmin", "staff"))
         snap = _collect_db_snapshot()
         fp = _external_fingerprint(snap["settings"])
 

@@ -7,6 +7,7 @@ import {
   Copy,
   Database,
   ExternalLink,
+  Eye,
   Gauge,
   Globe,
   Image,
@@ -1131,32 +1132,65 @@ export default function SettingsWizardPage({ onReloadSetup }) {
             </div>
           )}
 
-          {/* Customizable Email Templates */}
+          {/* Customizable Email Templates (All 13 Branded Communication Channels) */}
           <div className="pt-4 border-t border-slate-200 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-bold text-slate-900">Email Templates (Subject & Body)</h3>
+              <div>
+                <h3 className="text-xs font-bold text-slate-900">Branded HTML Email Templates (All 13 Communication Channels)</h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">Every outgoing system email automatically renders inside your exchange&apos;s executive branded HTML shell with logo, category badge, and structured cards.</p>
+              </div>
               <span className="text-[11px] text-slate-500 font-mono">Variables: {"{ixp}"}, {"{name}"}, {"{email}"}, {"{code}"}, {"{title}"}, {"{message}"}</span>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {[
-                { key: "welcome", label: "Welcome Email" },
-                { key: "reset", label: "Password Reset Code Email" },
-                { key: "uptime", label: "Uptime Down/Recovery Email" },
-                { key: "peering", label: "Peering Request Email" },
+                { key: "welcome", label: "Welcome & Onboarding" },
+                { key: "reset", label: "Password Reset Code" },
+                { key: "twofa", label: "Email 2FA Verification (OTP)" },
+                { key: "peering", label: "Peering Request & Updates" },
+                { key: "ticket", label: "Support Ticket (Open / Reply / Status)" },
+                { key: "invoice", label: "Invoice Issued / Billing Notice" },
+                { key: "payment", label: "Payment Confirmed / Receipt" },
+                { key: "dunning", label: "Overdue & Dunning (+7d / +30d)" },
+                { key: "contract", label: "Interconnection Agreement Review" },
+                { key: "provisioning", label: "IX Port & VLAN Activation" },
+                { key: "uptime", label: "Switch & Fabric Uptime Alerts" },
+                { key: "security", label: "Security & Access Alerts" },
+                { key: "announcement", label: "Bulk Member Announcements" },
               ].map((tpl) => (
                 <div key={tpl.key} className="rounded-lg border border-slate-200 p-3 space-y-2">
-                  <div className="font-semibold text-slate-800">{tpl.label}</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-800">{tpl.label}</span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const res = await apiGet(`/settings/mail/preview?template=${encodeURIComponent(tpl.key)}`);
+                          const win = window.open("", "_blank", "width=760,height=820");
+                          if (win) {
+                            win.document.open();
+                            win.document.write(res.html || "");
+                            win.document.close();
+                          }
+                        } catch (err) {
+                          toast({ icon: "error", title: "Preview Failed", text: err?.message || "Could not render template preview." });
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700 hover:bg-sky-50"
+                    >
+                      <Eye className="h-3 w-3" /> Preview HTML
+                    </button>
+                  </div>
                   <input
                     value={form[`tpl_${tpl.key}_subject`] || ""}
                     onChange={(e) => setForm({ ...form, [`tpl_${tpl.key}_subject`]: e.target.value })}
-                    placeholder="Custom subject (leave blank for default)"
+                    placeholder="Custom subject (leave blank for branded default)"
                     className="w-full h-8 rounded border border-slate-200 px-2.5 text-[11px]"
                   />
                   <textarea
                     rows={3}
                     value={form[`tpl_${tpl.key}_body`] || ""}
                     onChange={(e) => setForm({ ...form, [`tpl_${tpl.key}_body`]: e.target.value })}
-                    placeholder="Custom body text (leave blank for default)"
+                    placeholder="Custom body text (leave blank for branded default)"
                     className="w-full rounded border border-slate-200 p-2 text-[11px] font-mono"
                   />
                 </div>
@@ -1245,14 +1279,14 @@ export default function SettingsWizardPage({ onReloadSetup }) {
             ) : (
               <form onSubmit={confirm2FA} className="space-y-3 rounded-lg border border-sky-200 bg-sky-50/40 p-4">
                 <div className="flex flex-col sm:flex-row items-center gap-4">
-                  <img src={totpData.qr_svg} alt="Google Authenticator QR" className="h-36 w-36 rounded-lg border border-slate-200 bg-white p-2" />
-                  <div className="space-y-2">
+                  <img src={totpData.qr_svg} alt="Google Authenticator QR" className="logo-preview-light h-36 w-36 rounded-lg border border-slate-200 bg-white p-2" />
+                  <div className="space-y-2 min-w-0">
                     <div className="font-bold text-slate-900">1. Scan with Google Authenticator</div>
                     <p className="text-slate-600">Or enter manual Base32 key:</p>
-                    <code className="block rounded bg-white border border-slate-200 px-2.5 py-1.5 font-mono text-[11px] select-all">{totpData.secret}</code>
+                    <code className="block rounded bg-white border border-slate-200 px-2.5 py-1.5 font-mono text-[11px] select-all break-all">{totpData.secret}</code>
                   </div>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap sm:flex-nowrap gap-2">
                   <input
                     required
                     maxLength={6}

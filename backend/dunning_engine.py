@@ -197,6 +197,27 @@ def get_dunning_policy(conn: sqlite3.Connection, tenant_id: int) -> dict[str, An
 # ---------------------------------------------------------------------------
 # Safety Checks: Blast Radius (+7d) & In-Flight Payment / Decommission (+30d)
 # ---------------------------------------------------------------------------
+def _lookup_invoice_buyer_email(conn: sqlite3.Connection, invoice_id: int) -> str:
+    if not invoice_id:
+        return ""
+    try:
+        r = conn.execute("SELECT buyer_snapshot_json, user_id FROM invoices WHERE id=?", (int(invoice_id),)).fetchone()
+        if not r:
+            return ""
+        snap = _jloads(r["buyer_snapshot_json"], {})
+        if isinstance(snap, dict):
+            em = str(snap.get("email") or "").strip()
+            if "@" in em:
+                return em
+        if r["user_id"]:
+            u = conn.execute("SELECT email FROM users WHERE id=?", (int(r["user_id"]),)).fetchone()
+            if u and u["email"] and "@" in str(u["email"]):
+                return str(u["email"]).strip()
+    except Exception:
+        pass
+    return ""
+
+
 def _load_subscription_for_invoice(conn: sqlite3.Connection, inv: dict[str, Any]) -> Optional[dict[str, Any]]:
     sub_id = inv.get("subscription_id")
     if sub_id:
@@ -421,8 +442,8 @@ def evaluate_dunning_plan(
         due_local_date = due_dt.astimezone(tz).date()
         days_past_due = (now_local_date - due_local_date).days
 
-        # Exception 1: Disputed payment freeze -> NEVER suspends or cancels!
-        if status == "disputed":
+        # Exception 1: Disputed or explicitly dunning-frozen invoice -> NEVER suspends or cancels!
+        if status == "disputed" or int(inv.get("dunning_frozen") or 0) == 1:
             counts["frozen_disputed"] += 1
             plan_items.append(
                 {
@@ -436,7 +457,7 @@ def evaluate_dunning_plan(
                     "stage": "disputed_frozen",
                     "action": "freeze_disputed",
                     "eligible": False,
-                    "reason": "Invoice is disputed; suspension and cancellation are strictly frozen.",
+                    "reason": "Invoice is disputed or dunning-frozen; suspension and cancellation are strictly frozen.",
                 }
             )
             continue
@@ -750,13 +771,15 @@ def execute_dunning_cycle(
                     "UPDATE orders SET order_status='suspended', updated_at=? WHERE id=?",
                     (now_iso, int(sub["order_id"])),
                 )
+            _be_str = _lookup_invoice_buyer_email(conn, inv_id)
             emit_notification(
                 conn,
-                "peering",
+                "dunning",
                 "warning",
                 f"Service Suspended (+{policy['suspend_days_after_due']}d Overdue) - Sub #{sub_id}",
                 f"Subscription #{sub_id} suspended due to unpaid Invoice #{inv_id}. VLAN, IPv4, IPv6, and port remain preserved for instant reactivation upon payment.",
                 meta={"invoice_id": inv_id, "subscription_id": sub_id, "resources_preserved": True},
+                extra_recipients=[_be_str] if "@" in _be_str else None,
             )
             outcome["details"] = {"adapter": adapter_res, "resources_preserved": True}
 
@@ -778,13 +801,15 @@ def execute_dunning_cycle(
                         "UPDATE inventory_reservations SET status='released', updated_at=? WHERE order_id=? AND tenant_id=? AND status IN ('active','committed')",
                         (now_iso, int(sub["order_id"]), tenant_id),
                     )
+                _be2_str = _lookup_invoice_buyer_email(conn, inv_id)
                 emit_notification(
                     conn,
-                    "peering",
+                    "dunning",
                     "critical",
                     f"Service Cancelled & Deprovisioned (+{policy['cancel_days_after_due']}d) - Sub #{sub_id}",
                     f"Subscription #{sub_id} cancelled for unpaid Invoice #{inv_id}. Isolated ix_vlan deprovisioned and inventory released. Invoice/payment ledger preserved immutably.",
                     meta={"invoice_id": inv_id, "subscription_id": sub_id, "deprovision_mode": deprov_mode},
+                    extra_recipients=[_be2_str] if "@" in _be2_str else None,
                 )
                 outcome["details"] = {"adapter": adapter_res, "deprovision_mode": deprov_mode, "inventory_released": True}
             else:
@@ -949,13 +974,15 @@ def reactivate_suspended_service(
     )
     conn.commit()
 
+    buyer_em = _lookup_invoice_buyer_email(conn, resolved_inv_id)
     emit_notification(
         conn,
-        "peering",
-        "info",
+        "provisioning",
+        "success",
         f"Service Reactivated - Subscription #{subscription_id}",
         f"Suspended Subscription #{subscription_id} restored with preserved VLAN/IP/port ({reason}).",
         meta={"subscription_id": subscription_id, "invoice_id": resolved_inv_id, "reason": reason},
+        extra_recipients=[buyer_em] if "@" in buyer_em else None,
     )
     return {
         "ok": True,

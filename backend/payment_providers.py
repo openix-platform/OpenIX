@@ -3303,7 +3303,7 @@ def _apply_verified_settlement(
             sub_cancelled = True
     except Exception:
         sub_cancelled = False
-    if ord_status == "cancelled" or svc_status == "cancelled" or inv_status == "cancelled" or sub_cancelled:
+    if ord_status == "cancelled" or svc_status == "cancelled" or inv_status in ("cancelled", "void") or sub_cancelled:
         reason = "late_payment_after_cancellation"
         conn.execute(
             "UPDATE payments SET payment_status='reconciliation_required', reconciliation_reason=?, updated_at=? WHERE id=?",
@@ -3316,7 +3316,7 @@ def _apply_verified_settlement(
             )
         emit_notification(
             conn,
-            "billing",
+            "payment",
             "critical",
             f"Late Payment After Cancellation (Order #{order_id})",
             f"Verified payment #{pay_id} arrived after order/service cancellation. Flagged for credit/refund review; cancelled port was NOT reopened.",
@@ -3362,7 +3362,7 @@ def _apply_verified_settlement(
         )
         emit_notification(
             conn,
-            "billing",
+            "payment",
             "critical",
             f"Overpayment Detected on Paid Invoice #{inv_id}",
             f"Second verified payment #{pay_id} ({received_amount_minor} {rec_currency}) received on already-paid invoice #{inv_id}. Added to overpaid_minor; NO second service was opened.",
@@ -3412,14 +3412,14 @@ def _apply_verified_settlement(
         cur_upd = conn.execute(
             """UPDATE invoices
                SET status='paid', paid_minor=?, paid_at=?, updated_at=?
-               WHERE id=? AND status NOT IN ('paid', 'cancelled', 'disputed')""",
+               WHERE id=? AND status NOT IN ('paid', 'cancelled', 'void', 'disputed')""",
             (int(received_amount_minor), now, now, inv_id),
         )
         if cur_upd.rowcount == 1:
             conn.execute(
                 """UPDATE orders
-                   SET order_status='paid', updated_at=?
-                   WHERE id=? AND order_status NOT IN ('cancelled', 'active', 'provisioning')""",
+                   SET order_status='payment_verified', updated_at=?
+                   WHERE id=? AND order_status NOT IN ('cancelled', 'active', 'provisioning', 'provisioning_queued', 'testing')""",
                 (now, order_id),
             )
             provisioned = _enqueue_provisioning_once(
@@ -3431,13 +3431,32 @@ def _apply_verified_settlement(
                 user_id=int(order_row.get("user_id") or 0),
                 trigger=trigger_source,
             )
+            buyer_em = ""
+            try:
+                _bs = json.loads(invoice_row.get("buyer_snapshot_json") or "{}")
+                if isinstance(_bs, dict):
+                    buyer_em = str(_bs.get("email") or "").strip()
+            except Exception:
+                buyer_em = ""
+            if not buyer_em and invoice_row.get("user_id"):
+                _ur = conn.execute("SELECT email FROM users WHERE id=?", (int(invoice_row["user_id"]),)).fetchone()
+                if _ur and _ur["email"]:
+                    buyer_em = str(_ur["email"]).strip()
             emit_notification(
                 conn,
-                "billing",
+                "payment",
                 "success",
-                f"Invoice #{inv_id} Paid ({_minor_to_decimal_str(received_amount_minor, rec_currency)} {rec_currency})",
-                f"Verified via {trigger_source} (payment #{pay_id}). Provisioning queued={provisioned}.",
-                {"payment_id": pay_id, "invoice_id": inv_id, "order_id": order_id, "provisioned": provisioned},
+                f"Payment Confirmed — Invoice #{inv_id} ({_minor_to_decimal_str(received_amount_minor, rec_currency)} {rec_currency})",
+                (
+                    f"1. Payment Confirmation:\n"
+                    f"- Invoice ID: #{inv_id}\n"
+                    f"- Order ID: #{order_id}\n"
+                    f"- Amount Paid: {_minor_to_decimal_str(received_amount_minor, rec_currency)} {rec_currency}\n"
+                    f"- Verification Source: {trigger_source}\n"
+                    f"- Service Provisioning: {'Queued automatically' if provisioned else 'Updated'}\n"
+                ),
+                {"payment_id": pay_id, "invoice_id": inv_id, "order_id": order_id, "provisioned": provisioned, "target_url": "/store"},
+                extra_recipients=[buyer_em] if "@" in buyer_em else None,
             )
             record_audit(
                 conn,
@@ -4132,8 +4151,8 @@ def build_payment_providers_router(
             invoice = dict(inv_row)
             if str(invoice.get("status") or "").lower() == "paid":
                 raise HTTPException(409, "Invoice is already paid.")
-            if str(invoice.get("status") or "").lower() == "cancelled":
-                raise HTTPException(409, "Invoice is cancelled.")
+            if str(invoice.get("status") or "").lower() in ("cancelled", "void"):
+                raise HTTPException(409, "Invoice is cancelled or void.")
 
             tenant_id = int(invoice.get("tenant_id") or order.get("tenant_id") or 1)
             tenant = _get_tenant_info(conn, tenant_id)
@@ -4537,6 +4556,8 @@ def build_payment_providers_router(
                     evt_order_id = st.order_id
                 if st.tenant_id is not None:
                     evt_tenant_id = st.tenant_id
+                if payment and "provider_status_verified" in _table_columns(conn, "payments"):
+                    conn.execute("UPDATE payments SET provider_status_verified=1, updated_at=? WHERE id=?", (now, int(payment["id"])))
 
             if not payment:
                 conn.execute(

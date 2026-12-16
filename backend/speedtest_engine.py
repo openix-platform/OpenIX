@@ -2342,15 +2342,21 @@ def build_speedtest_router(require_user, require_admin, get_optional_user=None) 
             ah = res.get("agent_health") or {}
             detected_speed = int(ah.get("uplink_mbps") or 0)
             detected_iface = str(ah.get("uplink_iface") or "").strip()[:32]
-            if detected_speed >= 10:
-                conn.execute(
-                    "UPDATE speedtest_nodes SET status=?, last_rtt_ms=?, last_heartbeat_at=?, port_speed_mbps=?, uplink_iface=?, uplink_auto=1 WHERE id=?",
-                    ("online" if res["online"] else "offline", res["icmp"].get("avg_ms") or res["tcp"].get("handshake_ms"), _utc_now(), detected_speed, detected_iface, node_id),
-                )
+            if res["online"]:
+                if detected_speed >= 10:
+                    conn.execute(
+                        "UPDATE speedtest_nodes SET status='online', last_rtt_ms=?, last_heartbeat_at=?, port_speed_mbps=?, uplink_iface=?, uplink_auto=1 WHERE id=?",
+                        (res["icmp"].get("avg_ms") or res["tcp"].get("handshake_ms"), _utc_now(), detected_speed, detected_iface, node_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE speedtest_nodes SET status='online', last_rtt_ms=?, last_heartbeat_at=? WHERE id=?",
+                        (res["icmp"].get("avg_ms") or res["tcp"].get("handshake_ms"), _utc_now(), node_id),
+                    )
             else:
                 conn.execute(
-                    "UPDATE speedtest_nodes SET status=?, last_rtt_ms=?, last_heartbeat_at=? WHERE id=?",
-                    ("online" if res["online"] else "offline", res["icmp"].get("avg_ms") or res["tcp"].get("handshake_ms"), _utc_now(), node_id),
+                    "UPDATE speedtest_nodes SET status='offline' WHERE id=?",
+                    (node_id,),
                 )
             conn.commit()
         finally:

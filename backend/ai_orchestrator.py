@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import hashlib
+import html as _html
 import json
 import secrets
 from pathlib import Path
@@ -531,6 +532,20 @@ def build_ai_orchestrator_router(require_admin) -> APIRouter:
                         "INSERT INTO ticket_messages (ticket_id, sender_id, sender_role, sender_name, body, created_at) VALUES (?, 0, 'admin', ?, ?, ?)",
                         (body.ticket_id, f"{agent['name']} (AI NOC)", res["content"], _utc_now()),
                     )
+                    try:
+                        from notifier import emit_notification
+                        t_email = (trow["user_email"] or "").strip() if "user_email" in trow.keys() else ""
+                        emit_notification(
+                            conn,
+                            "ticket",
+                            "info",
+                            f"Ticket #{body.ticket_id} Reply: {trow['subject']}",
+                            f"1. NOC Engineering Reply:\n- Ticket ID: #{body.ticket_id}\n- Agent: {agent['name']} (AI NOC)\n\n2. Response:\n{res['content'][:1200]}",
+                            {"ticket_id": body.ticket_id, "target_url": "/tickets"},
+                            extra_recipients=[t_email] if "@" in t_email else None,
+                        )
+                    except Exception:
+                        pass
                 conn.commit()
             finally:
                 conn.close()
@@ -617,32 +632,38 @@ def build_ai_orchestrator_router(require_admin) -> APIRouter:
         mail_sent = False
         mail_error = ""
         if body.send_email and "@" in body.member_email:
-            ixp = s.get("ixp_shortname") or "OpenIX"
+            ixp = _html.escape(str(s.get("ixp_shortname") or "OpenIX"))
+            sw_esc = _html.escape(str(body.switch_name or ""))
+            port_esc = _html.escape(str(body.port_name or ""))
+            v4_esc = _html.escape(str(body.ipv4 or "—"))
+            v6_esc = _html.escape(str(body.ipv6 or "—"))
             p = (probe_summary or {}).get("icmp") or {}
             tcp = (probe_summary or {}).get("tcp") or {}
             telemetry_rows = ""
             if probe_summary:
+                tgt_esc = _html.escape(str(probe_summary["target_ip"]))
                 telemetry_rows = (
-                    f"<tr><td style='padding:8px;border:1px solid #e2e8f0;font-weight:600'>Initial Probe Target</td><td style='padding:8px;border:1px solid #e2e8f0;font-family:monospace'>{probe_summary['target_ip']}</td></tr>"
+                    f"<tr><td style='padding:8px;border:1px solid #e2e8f0;font-weight:600'>Initial Probe Target</td><td style='padding:8px;border:1px solid #e2e8f0;font-family:monospace'>{tgt_esc}</td></tr>"
                     f"<tr><td style='padding:8px;border:1px solid #e2e8f0;font-weight:600'>Latency (Min / Avg / P95 / Max)</td><td style='padding:8px;border:1px solid #e2e8f0;font-family:monospace'>{p.get('min_ms', 0)} / {p.get('avg_ms', 0)} / {p.get('p95_ms', 0)} / {p.get('max_ms', 0)} ms</td></tr>"
                     f"<tr><td style='padding:8px;border:1px solid #e2e8f0;font-weight:600'>RFC 3550 Jitter / Packet Loss</td><td style='padding:8px;border:1px solid #e2e8f0;font-family:monospace'>{p.get('jitter_ms', 0)} ms · {p.get('packet_loss_pct', 0)}%</td></tr>"
                     f"<tr><td style='padding:8px;border:1px solid #e2e8f0;font-weight:600'>TCP Handshake</td><td style='padding:8px;border:1px solid #e2e8f0;font-family:monospace'>{tcp.get('handshake_ms', 0)} ms (port {tcp.get('port') or 'N/A'})</td></tr>"
                 )
             html_table = (
-                f"<h3>{ixp} Port Provisioning &amp; Initial Quality Report — AS{body.asn}</h3>"
+                f"<h3 style='margin:0 0 12px 0;color:#0f172a'>{ixp} Port Provisioning &amp; Initial Quality Report — AS{int(body.asn)}</h3>"
                 "<table style='width:100%;border-collapse:collapse;font-size:13px'>"
-                f"<tr><td style='padding:8px;border:1px solid #e2e8f0;font-weight:600'>Switch / Port</td><td style='padding:8px;border:1px solid #e2e8f0;font-family:monospace'>{body.switch_name} · {body.port_name}</td></tr>"
-                f"<tr><td style='padding:8px;border:1px solid #e2e8f0;font-weight:600'>Port Speed / VLAN</td><td style='padding:8px;border:1px solid #e2e8f0;font-family:monospace'>{body.port_speed_mbps} Mbps · VLAN {body.vlan_id}</td></tr>"
-                f"<tr><td style='padding:8px;border:1px solid #e2e8f0;font-weight:600'>Peering IPv4 / IPv6</td><td style='padding:8px;border:1px solid #e2e8f0;font-family:monospace'>{body.ipv4 or '—'} | {body.ipv6 or '—'}</td></tr>"
+                f"<tr><td style='padding:8px;border:1px solid #e2e8f0;font-weight:600'>Switch / Port</td><td style='padding:8px;border:1px solid #e2e8f0;font-family:monospace'>{sw_esc} · {port_esc}</td></tr>"
+                f"<tr><td style='padding:8px;border:1px solid #e2e8f0;font-weight:600'>Port Speed / VLAN</td><td style='padding:8px;border:1px solid #e2e8f0;font-family:monospace'>{int(body.port_speed_mbps)} Mbps · VLAN {int(body.vlan_id)}</td></tr>"
+                f"<tr><td style='padding:8px;border:1px solid #e2e8f0;font-weight:600'>Peering IPv4 / IPv6</td><td style='padding:8px;border:1px solid #e2e8f0;font-family:monospace'>{v4_esc} | {v6_esc}</td></tr>"
                 f"{telemetry_rows}</table>"
             )
             try:
                 send_mail_with_settings(
                     s,
                     to_email=body.member_email.strip(),
-                    subject=f"[{ixp}] IX Port Activated & Initial Connection Telemetry (AS{body.asn})",
+                    subject=f"[{s.get('ixp_shortname') or 'OpenIX'}] IX Port Activated & Initial Connection Telemetry (AS{body.asn})",
                     body_text=f"Your IX port on {body.switch_name}:{body.port_name} (VLAN {body.vlan_id}, {body.port_speed_mbps} Mbps) is active.",
                     body_html=html_table,
+                    category="provisioning",
                 )
                 mail_sent = True
             except Exception as ex:

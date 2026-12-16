@@ -92,10 +92,15 @@ def compute_tax_minor(amount_minor: int, tax_rate_bps: int) -> int:
     return int(raw.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
+ZERO_DECIMAL_CURRENCIES = {"JPY", "ISK", "KRW", "VND", "CLP", "XOF", "XAF"}
+
+
 def format_minor_currency(amount_minor: int, currency: str = "EUR") -> str:
     """Format integer minor units (e.g. 149050, 'EUR') -> '1,490.50 EUR' using Decimal only."""
-    val = (Decimal(int(amount_minor)) / Decimal(100)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     cur = (currency or "EUR").strip().upper()
+    if cur in ZERO_DECIMAL_CURRENCIES:
+        return f"{int(amount_minor):,} {cur}"
+    val = (Decimal(int(amount_minor)) / Decimal(100)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return f"{val:,.2f} {cur}"
 
 
@@ -702,7 +707,7 @@ def _has_existing_physical_access(conn: sqlite3.Connection, tenant_id: int, user
 
 def _build_seller_snapshot(tenant: dict[str, Any]) -> dict[str, Any]:
     return {
-        "tenant_id": int(tenant["id"]),
+        "tenant_id": int(tenant.get("id") or 1),
         "slug": tenant.get("slug", ""),
         "legal_name": tenant.get("legal_name", ""),
         "tax_id": tenant.get("tax_id", ""),
@@ -1205,13 +1210,42 @@ def _get_pdf_fonts() -> tuple[str, str, str]:
     return "Helvetica", "Helvetica-Bold", "Helvetica-Oblique"
 
 
+def _load_pdf_logo_flowable(s: dict[str, Any], max_w_mm: float = 44.0, max_h_mm: float = 12.0):
+    """Load raster exchange logo from DATA_DIR/logos for ReportLab PDF headers with strict aspect ratio."""
+    from pathlib import Path
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Image as RLImage
+    from database import DATA_DIR
+
+    for key in ("logo_dark_url", "logo_light_url"):
+        raw = str(s.get(key) or "").strip()
+        if not raw:
+            continue
+        clean = raw.split("?", 1)[0]
+        if not clean.lower().endswith((".png", ".jpg", ".jpeg")):
+            continue
+        fname = Path(clean).name
+        for cand in (DATA_DIR / "logos" / fname, Path("/app/frontend/dist/brand") / fname):
+            if cand.exists() and cand.is_file():
+                try:
+                    from PIL import Image as PILImage
+                    with PILImage.open(cand) as im:
+                        iw, ih = im.size
+                    if iw > 0 and ih > 0:
+                        scale = min((max_w_mm * mm) / iw, (max_h_mm * mm) / ih)
+                        return RLImage(str(cand), width=iw * scale, height=ih * scale)
+                except Exception:
+                    continue
+    return None
+
+
 def generate_internal_invoice_pdf(
     invoice: dict[str, Any],
     lines: list[dict[str, Any]],
     tenant: dict[str, Any],
     s: dict[str, Any],
 ) -> bytes:
-    """Generate Internal Billing Invoice / Proforma PDF (NEVER falsely labeled official e-Fatura/e-Arsiv)."""
+    """Generate executive, zero-overflow Internal Billing Invoice / Proforma PDF (NEVER falsely labeled official e-Fatura)."""
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
@@ -1225,29 +1259,48 @@ def generate_internal_invoice_pdf(
     buyer = _json_loads_safe(invoice.get("buyer_snapshot_json"), {})
     currency = (invoice.get("currency") or tenant.get("default_currency") or "EUR").upper()
     inv_num = str(invoice.get("invoice_number") or f"INV-{invoice.get('id', 0)}")
+    inv_status = str(invoice.get("status") or "open").upper()
     e_doc_status = str(invoice.get("e_document_status") or "not_required")
     e_doc_ref = str(invoice.get("e_document_ref") or "").strip()
+    ixp_short = str(s.get("ixp_shortname") or "OpenIX").strip()
+    ixp_name = str(s.get("ixp_name") or ixp_short).strip()
+    asn_num = int(invoice.get("asn") or buyer.get("asn") or 0)
 
+    navy = colors.HexColor("#0b1322")
     dark = colors.HexColor("#0f172a")
-    muted = colors.HexColor("#475569")
-    accent = colors.HexColor("#059669")
-    warn_bg = colors.HexColor("#fef3c7")
-    warn_border = colors.HexColor("#d97706")
+    slate_700 = colors.HexColor("#334155")
+    muted = colors.HexColor("#64748b")
+    accent = colors.HexColor("#047857")
+    accent_soft = colors.HexColor("#ecfdf5")
+    warn_bg = colors.HexColor("#fffbeb")
+    warn_border = colors.HexColor("#f59e0b")
     warn_text = colors.HexColor("#92400e")
     border_col = colors.HexColor("#cbd5e1")
+    grid_light = colors.HexColor("#e2e8f0")
     bg_tint = colors.HexColor("#f8fafc")
+
+    status_palette = {
+        "PAID": ("#059669", "#ffffff"),
+        "OPEN": ("#d97706", "#ffffff"),
+        "UNPAID": ("#d97706", "#ffffff"),
+        "OVERDUE": ("#dc2626", "#ffffff"),
+        "VOID": ("#64748b", "#ffffff"),
+        "CANCELLED": ("#64748b", "#ffffff"),
+        "REFUNDED": ("#2563eb", "#ffffff"),
+    }
+    st_bg_hex, st_fg_hex = status_palette.get(inv_status, ("#047857", "#ffffff"))
 
     def _on_page(canvas, doc):
         canvas.saveState()
         w, _ = A4
-        canvas.setStrokeColor(border_col)
-        canvas.setLineWidth(0.5)
+        canvas.setStrokeColor(grid_light)
+        canvas.setLineWidth(0.6)
         canvas.line(16 * mm, 14 * mm, w - 16 * mm, 14 * mm)
         canvas.setFont(font_reg, 7.5)
         canvas.setFillColor(muted)
-        footer_left = f"{seller.get('legal_name') or s.get('ixp_name') or 'OpenIX'} — Internal Billing Document"
-        canvas.drawString(16 * mm, 9.5 * mm, footer_left)
-        canvas.drawRightString(w - 16 * mm, 9.5 * mm, f"{inv_num} | Page {doc.page}")
+        footer_left = f"{seller.get('legal_name') or ixp_name}  ·  Internal Billing Document"
+        canvas.drawString(16 * mm, 9.5 * mm, footer_left[:95])
+        canvas.drawRightString(w - 16 * mm, 9.5 * mm, f"{inv_num}  |  Page {doc.page}")
         canvas.restoreState()
 
     doc = SimpleDocTemplate(
@@ -1255,23 +1308,65 @@ def generate_internal_invoice_pdf(
         pagesize=A4,
         leftMargin=16 * mm,
         rightMargin=16 * mm,
-        topMargin=16 * mm,
-        bottomMargin=20 * mm,
+        topMargin=14 * mm,
+        bottomMargin=19 * mm,
         title=f"Internal Billing Invoice {inv_num}",
     )
 
-    st_title = ParagraphStyle("InvTitle", fontName=font_bold, fontSize=16, leading=20, textColor=dark)
-    st_sub = ParagraphStyle("InvSub", fontName=font_reg, fontSize=8.5, leading=11, textColor=muted)
-    st_banner = ParagraphStyle("InvBanner", fontName=font_bold, fontSize=8.2, leading=11, textColor=warn_text)
-    st_h = ParagraphStyle("InvH", fontName=font_bold, fontSize=9, leading=12, textColor=dark)
-    st_body = ParagraphStyle("InvBody", fontName=font_reg, fontSize=8.5, leading=11.5, textColor=dark)
-    st_right = ParagraphStyle("InvRight", fontName=font_reg, fontSize=8.5, leading=11.5, textColor=dark, alignment=2)
-    st_right_b = ParagraphStyle("InvRightB", fontName=font_bold, fontSize=9, leading=12, textColor=dark, alignment=2)
-    st_small = ParagraphStyle("InvSmall", fontName=font_ital, fontSize=7.5, leading=10, textColor=muted)
+    st_brand = ParagraphStyle("InvBrand", fontName=font_bold, fontSize=15, leading=18, textColor=colors.white)
+    st_brand_sub = ParagraphStyle("InvBrandSub", fontName=font_reg, fontSize=8, leading=10.5, textColor=colors.HexColor("#cbd5e1"))
+    st_hdr_r = ParagraphStyle("InvHdrR", fontName=font_bold, fontSize=11.5, leading=14.5, textColor=colors.white, alignment=2)
+    st_hdr_r_sub = ParagraphStyle("InvHdrRSub", fontName=font_reg, fontSize=8, leading=11, textColor=colors.HexColor("#cbd5e1"), alignment=2)
+    st_banner = ParagraphStyle("InvBanner", fontName=font_bold, fontSize=7.8, leading=10.5, textColor=warn_text)
+    st_sec = ParagraphStyle("InvSec", fontName=font_bold, fontSize=7.5, leading=10, textColor=accent)
+    st_company = ParagraphStyle("InvCompany", fontName=font_bold, fontSize=9.2, leading=12, textColor=dark)
+    st_body = ParagraphStyle("InvBody", fontName=font_reg, fontSize=8.2, leading=11.2, textColor=slate_700)
+    st_th = ParagraphStyle("InvTH", fontName=font_bold, fontSize=8, leading=10.5, textColor=colors.white)
+    st_th_r = ParagraphStyle("InvTHR", fontName=font_bold, fontSize=8, leading=10.5, textColor=colors.white, alignment=2)
+    st_cell = ParagraphStyle("InvCell", fontName=font_reg, fontSize=8.2, leading=11, textColor=dark)
+    st_right = ParagraphStyle("InvRight", fontName=font_reg, fontSize=8.2, leading=11, textColor=dark, alignment=2)
+    st_right_b = ParagraphStyle("InvRightB", fontName=font_bold, fontSize=8.8, leading=11.5, textColor=dark, alignment=2)
+    st_total_b = ParagraphStyle("InvTotalB", fontName=font_bold, fontSize=10, leading=13, textColor=accent, alignment=2)
+    st_small = ParagraphStyle("InvSmall", fontName=font_ital, fontSize=7.4, leading=10, textColor=muted)
 
     story: list[Any] = []
 
-    # Prominent statutory classification notice (strictly prevents masquerading as official e-Fatura / e-Arsiv)
+    logo_img = _load_pdf_logo_flowable(s, max_w_mm=44.0, max_h_mm=11.5)
+    left_cell: list[Any] = []
+    if logo_img is not None:
+        left_cell.append(logo_img)
+        left_cell.append(Spacer(1, 1.5 * mm))
+        left_cell.append(Paragraph(_html.escape(ixp_name), st_brand_sub))
+    else:
+        left_cell.append(Paragraph(_html.escape(ixp_short), st_brand))
+        if ixp_name.lower() != ixp_short.lower():
+            left_cell.append(Paragraph(_html.escape(ixp_name), st_brand_sub))
+
+    right_cell: list[Any] = [
+        Paragraph("INTERNAL BILLING INVOICE", st_hdr_r),
+        Paragraph(
+            f"{_html.escape(inv_num)} &nbsp;|&nbsp; "
+            f"<font backColor='{st_bg_hex}' color='{st_fg_hex}'><b>&nbsp;{inv_status}&nbsp;</b></font>",
+            st_hdr_r_sub,
+        ),
+    ]
+    hero_tbl = Table([[left_cell, right_cell]], colWidths=[98 * mm, 80 * mm])
+    hero_tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), navy),
+                ("LINEBELOW", (0, 0), (-1, -1), 2.5, accent),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 10),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
+                ("LEFTPADDING", (0, 0), (-1, -1), 12),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+            ]
+        )
+    )
+    story.append(hero_tbl)
+    story.append(Spacer(1, 3.5 * mm))
+
     if e_doc_status != "issued":
         banner_text = (
             "INTERNAL BILLING INVOICE / PROFORMA — NOT AN OFFICIAL STATUTORY e-FATURA / e-AR\u015e\u0130V DOCUMENT. "
@@ -1282,155 +1377,232 @@ def generate_internal_invoice_pdf(
             f"INTERNAL BILLING SUMMARY — Linked Authorized Statutory e-Document Ref: {_html.escape(e_doc_ref or 'Recorded')}. "
             "Official tax invoice is stored in the operator's authorized statutory e-Document system."
         )
-
     banner_tbl = Table([[Paragraph(banner_text, st_banner)]], colWidths=[178 * mm])
     banner_tbl.setStyle(
         TableStyle(
             [
                 ("BACKGROUND", (0, 0), (-1, -1), warn_bg),
-                ("BOX", (0, 0), (-1, -1), 0.8, warn_border),
-                ("TOPPADDING", (0, 0), (-1, -1), 6),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("BOX", (0, 0), (-1, -1), 0.6, warn_border),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
                 ("LEFTPADDING", (0, 0), (-1, -1), 8),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 8),
             ]
         )
     )
     story.append(banner_tbl)
-    story.append(Spacer(1, 5 * mm))
+    story.append(Spacer(1, 4.5 * mm))
 
-    # Header block
-    header_left = Paragraph(
-        f"<b>INTERNAL BILLING INVOICE / PROFORMA</b><br/>"
-        f"<font size='8.5' color='#475569'>{_html.escape(str(seller.get('legal_name') or 'Merchant Tenant'))}</font>",
-        st_title,
+    issued_str = str(invoice.get("issued_at") or "")[:10] or "—"
+    due_str = str(invoice.get("due_at") or "")[:10] or "—"
+    p_start = str(invoice.get("service_period_start") or "")[:10]
+    p_end = str(invoice.get("service_period_end") or "")[:10]
+    period_str = f"{p_start} → {p_end}" if (p_start and p_end) else (p_start or p_end or "One-time")
+    meta_tbl = Table(
+        [
+            [
+                Paragraph("INVOICE NUMBER", st_sec),
+                Paragraph("ISSUED DATE", st_sec),
+                Paragraph("DUE DATE", st_sec),
+                Paragraph("SERVICE PERIOD", st_sec),
+            ],
+            [
+                Paragraph(f"<b>{_html.escape(inv_num)}</b>", st_cell),
+                Paragraph(_html.escape(issued_str), st_cell),
+                Paragraph(_html.escape(due_str), st_cell),
+                Paragraph(_html.escape(period_str), st_cell),
+            ],
+        ],
+        colWidths=[54 * mm, 32 * mm, 32 * mm, 60 * mm],
     )
-    header_right = Paragraph(
-        f"<b>Invoice No:</b> {_html.escape(inv_num)}<br/>"
-        f"<b>Status:</b> {_html.escape(str(invoice.get('status') or 'open').upper())}<br/>"
-        f"<b>Issued:</b> {_html.escape(str(invoice.get('issued_at') or '')[:10])}<br/>"
-        f"<b>Due Date:</b> {_html.escape(str(invoice.get('due_at') or '')[:10])}<br/>"
-        f"<b>Service Period:</b> {_html.escape(str(invoice.get('service_period_start') or ''))} to {_html.escape(str(invoice.get('service_period_end') or ''))}",
-        st_right,
-    )
-    hdr_tbl = Table([[header_left, header_right]], colWidths=[102 * mm, 76 * mm])
-    hdr_tbl.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
-    story.append(hdr_tbl)
-    story.append(Spacer(1, 5 * mm))
-
-    # Seller & Buyer details
-    seller_p = Paragraph(
-        f"<b>MERCHANT / SELLER (Direct Collector)</b><br/>"
-        f"{_html.escape(str(seller.get('legal_name') or ''))}<br/>"
-        f"Tax/Reg ID: {_html.escape(str(seller.get('tax_id') or 'N/A'))}<br/>"
-        f"Address: {_html.escape(str(seller.get('address') or 'On file'))}<br/>"
-        f"Billing Email: {_html.escape(str(seller.get('billing_email') or 'N/A'))}",
-        st_body,
-    )
-    buyer_p = Paragraph(
-        f"<b>PARTICIPANT / BUYER</b><br/>"
-        f"{_html.escape(str(buyer.get('legal_name') or 'Participant'))}<br/>"
-        f"ASN: AS{int(invoice.get('asn') or buyer.get('asn') or 0)}<br/>"
-        f"Tax/Reg ID: {_html.escape(str(buyer.get('tax_id') or 'N/A'))}<br/>"
-        f"Address: {_html.escape(str(buyer.get('address') or 'On file'))}<br/>"
-        f"Email: {_html.escape(str(buyer.get('email') or 'N/A'))}",
-        st_body,
-    )
-    party_tbl = Table([[seller_p, buyer_p]], colWidths=[89 * mm, 89 * mm])
-    party_tbl.setStyle(
+    meta_tbl.setStyle(
         TableStyle(
             [
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
                 ("BACKGROUND", (0, 0), (-1, -1), bg_tint),
-                ("BOX", (0, 0), (-1, -1), 0.5, border_col),
-                ("INNERGRID", (0, 0), (-1, -1), 0.5, border_col),
-                ("TOPPADDING", (0, 0), (-1, -1), 6),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("BOX", (0, 0), (-1, -1), 0.5, grid_light),
+                ("LINEBELOW", (0, 0), (-1, 0), 0.4, grid_light),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, 0), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, 0), 2),
+                ("TOPPADDING", (0, 1), (-1, 1), 3),
+                ("BOTTOMPADDING", (0, 1), (-1, 1), 6),
                 ("LEFTPADDING", (0, 0), (-1, -1), 7),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 7),
             ]
         )
     )
-    story.append(party_tbl)
-    story.append(Spacer(1, 6 * mm))
+    story.append(meta_tbl)
+    story.append(Spacer(1, 4.5 * mm))
 
-    # Line items table
-    tbl_data: list[list[Any]] = [
-        [
-            Paragraph("<b>Description</b>", st_h),
-            Paragraph("<b>Qty</b>", st_right_b),
-            Paragraph("<b>Unit Price</b>", st_right_b),
-            Paragraph("<b>Tax</b>", st_right_b),
-            Paragraph("<b>Line Total</b>", st_right_b),
-        ]
-    ]
-    for ln in lines:
-        line_net = int(ln.get("line_total_minor") or 0)
-        line_tax = int(ln.get("tax_minor") or 0)
-        tbl_data.append(
-            [
-                Paragraph(_html.escape(str(ln.get("description") or "")), st_body),
-                Paragraph(str(int(ln.get("quantity") or 1)), st_right),
-                Paragraph(format_minor_currency(int(ln.get("unit_minor") or 0), currency), st_right),
-                Paragraph(
-                    f"{format_minor_currency(line_tax, currency)} ({format_tax_rate_bps(int(ln.get('tax_rate_bps') or 0))})",
-                    st_right,
-                ),
-                Paragraph(format_minor_currency(line_net + line_tax, currency), st_right),
-            ]
-        )
+    seller_name = str(seller.get("legal_name") or ixp_name).strip()
+    seller_tax = str(seller.get("tax_id") or "").strip()
+    seller_addr = str(seller.get("address") or "").strip()
+    seller_mail = str(seller.get("billing_email") or s.get("noc_email") or "").strip()
+    seller_lines = [Paragraph("MERCHANT / SELLER (DIRECT COLLECTOR)", st_sec), Paragraph(_html.escape(seller_name), st_company)]
+    if seller_tax:
+        seller_lines.append(Paragraph(f"<b>Tax / Reg ID:</b> {_html.escape(seller_tax)}", st_body))
+    if seller_addr:
+        seller_lines.append(Paragraph(f"<b>Address:</b> {_html.escape(seller_addr)}", st_body))
+    if seller_mail:
+        seller_lines.append(Paragraph(f"<b>Billing Email:</b> {_html.escape(seller_mail)}", st_body))
 
-    items_tbl = Table(tbl_data, colWidths=[76 * mm, 14 * mm, 29 * mm, 30 * mm, 29 * mm])
-    items_tbl.setStyle(
+    buyer_name = str(buyer.get("legal_name") or (f"AS{asn_num} Participant" if asn_num else "Participant")).strip()
+    buyer_tax = str(buyer.get("tax_id") or "").strip()
+    buyer_addr = str(buyer.get("address") or "").strip()
+    buyer_mail = str(buyer.get("email") or "").strip()
+    buyer_lines = [Paragraph("PARTICIPANT / BUYER", st_sec), Paragraph(_html.escape(buyer_name), st_company)]
+    if asn_num:
+        buyer_lines.append(Paragraph(f"<b>ASN:</b> AS{asn_num}", st_body))
+    if buyer_tax:
+        buyer_lines.append(Paragraph(f"<b>Tax / Reg ID:</b> {_html.escape(buyer_tax)}", st_body))
+    if buyer_addr and buyer_addr.lower() != "on file":
+        buyer_lines.append(Paragraph(f"<b>Address:</b> {_html.escape(buyer_addr)}", st_body))
+    if buyer_mail:
+        buyer_lines.append(Paragraph(f"<b>Email:</b> {_html.escape(buyer_mail)}", st_body))
+
+    party_tbl = Table([[seller_lines, buyer_lines]], colWidths=[89 * mm, 89 * mm])
+    party_tbl.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e2e8f0")),
-                ("GRID", (0, 0), (-1, -1), 0.4, border_col),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                ("LEFTPADDING", (0, 0), (-1, -1), 5),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("BACKGROUND", (0, 0), (-1, -1), colors.white),
+                ("BOX", (0, 0), (-1, -1), 0.6, border_col),
+                ("LINEBEFORE", (1, 0), (1, 0), 0.5, grid_light),
+                ("TOPPADDING", (0, 0), (-1, -1), 7),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+                ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
             ]
         )
     )
-    story.append(items_tbl)
-    story.append(Spacer(1, 5 * mm))
+    story.append(party_tbl)
+    story.append(Spacer(1, 5.5 * mm))
 
-    # Totals summary
     subtotal_minor = int(invoice.get("subtotal_minor") or 0)
     tax_minor = int(invoice.get("tax_minor") or 0)
     total_minor = int(invoice.get("total_minor") or 0)
     paid_minor = int(invoice.get("paid_minor") or 0)
     balance_minor = max(0, total_minor - paid_minor)
 
-    totals_rows = [
-        [Paragraph("Subtotal (Net)", st_right), Paragraph(format_minor_currency(subtotal_minor, currency), st_right)],
+    effective_lines = list(lines) if lines else []
+    if not effective_lines:
+        fallback_desc = f"{ixp_short} Interconnection Service"
+        if asn_num:
+            fallback_desc += f" — AS{asn_num}"
+        if p_start and p_end:
+            fallback_desc += f" ({p_start} to {p_end})"
+        if e_doc_ref:
+            fallback_desc += f" · Ref: {e_doc_ref}"
+        effective_lines = [
+            {
+                "description": fallback_desc,
+                "quantity": 1,
+                "unit_minor": subtotal_minor,
+                "line_total_minor": subtotal_minor,
+                "tax_minor": tax_minor,
+                "tax_rate_bps": int(invoice.get("tax_rate_bps") or 0),
+            }
+        ]
+
+    tbl_data: list[list[Any]] = [
         [
-            Paragraph(f"Tax ({format_tax_rate_bps(int(invoice.get('tax_rate_bps') or 0))})", st_right),
-            Paragraph(format_minor_currency(tax_minor, currency), st_right),
-        ],
-        [Paragraph("<b>Invoice Total</b>", st_right_b), Paragraph(f"<b>{format_minor_currency(total_minor, currency)}</b>", st_right_b)],
-        [Paragraph("Amount Paid", st_right), Paragraph(format_minor_currency(paid_minor, currency), st_right)],
-        [Paragraph("<b>Balance Due</b>", st_right_b), Paragraph(f"<b>{format_minor_currency(balance_minor, currency)}</b>", st_right_b)],
+            Paragraph("Description", st_th),
+            Paragraph("Qty", st_th_r),
+            Paragraph("Unit Price", st_th_r),
+            Paragraph("Tax", st_th_r),
+            Paragraph("Line Total", st_th_r),
+        ]
     ]
-    totals_tbl = Table(totals_rows, colWidths=[128 * mm, 50 * mm])
-    totals_tbl.setStyle(
+    for ln in effective_lines:
+        line_net = int(ln.get("line_total_minor") or 0)
+        line_tax = int(ln.get("tax_minor") or 0)
+        tax_pct = format_tax_rate_bps(int(ln.get("tax_rate_bps") or 0))
+        tbl_data.append(
+            [
+                Paragraph(_html.escape(str(ln.get("description") or "Interconnection Service")), st_cell),
+                Paragraph(str(int(ln.get("quantity") or 1)), st_right),
+                Paragraph(format_minor_currency(int(ln.get("unit_minor") or 0), currency), st_right),
+                Paragraph(f"{format_minor_currency(line_tax, currency)}<br/><font size='6.8' color='#64748b'>({tax_pct})</font>", st_right),
+                Paragraph(f"<b>{format_minor_currency(line_net + line_tax, currency)}</b>", st_right),
+            ]
+        )
+
+    items_tbl = Table(tbl_data, colWidths=[78 * mm, 14 * mm, 28 * mm, 28 * mm, 30 * mm], repeatRows=1)
+    row_styles = [
+        ("BACKGROUND", (0, 0), (-1, 0), dark),
+        ("BOX", (0, 0), (-1, -1), 0.6, border_col),
+        ("LINEBELOW", (0, 0), (-1, -1), 0.4, grid_light),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, 0), 6.5),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 6.5),
+        ("TOPPADDING", (0, 1), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 1), (-1, -1), 6),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+    ]
+    for idx in range(1, len(tbl_data)):
+        if idx % 2 == 0:
+            row_styles.append(("BACKGROUND", (0, idx), (-1, idx), bg_tint))
+    items_tbl.setStyle(TableStyle(row_styles))
+    story.append(items_tbl)
+    story.append(Spacer(1, 5.5 * mm))
+
+    left_note_box: list[Any] = [
+        Paragraph("SETTLEMENT &amp; BILLING NOTES", st_sec),
+        Paragraph(
+            f"<b>Status:</b> {inv_status}<br/>"
+            f"<b>Currency:</b> {_html.escape(currency)}"
+            + (f"<br/><b>e-Document Ref:</b> {_html.escape(e_doc_ref)}" if e_doc_ref else ""),
+            st_body,
+        ),
+    ]
+    totals_inner = Table(
+        [
+            [Paragraph("Subtotal (Net)", st_body), Paragraph(format_minor_currency(subtotal_minor, currency), st_right)],
+            [
+                Paragraph(f"Tax ({format_tax_rate_bps(int(invoice.get('tax_rate_bps') or 0))})", st_body),
+                Paragraph(format_minor_currency(tax_minor, currency), st_right),
+            ],
+            [Paragraph("<b>Invoice Total</b>", st_cell), Paragraph(f"<b>{format_minor_currency(total_minor, currency)}</b>", st_total_b)],
+            [Paragraph("Amount Paid", st_body), Paragraph(format_minor_currency(paid_minor, currency), st_right)],
+            [Paragraph("<b>Balance Due</b>", st_cell), Paragraph(f"<b>{format_minor_currency(balance_minor, currency)}</b>", st_right_b)],
+        ],
+        colWidths=[42 * mm, 38 * mm],
+    )
+    totals_inner.setStyle(
         TableStyle(
             [
+                ("BACKGROUND", (0, 0), (-1, -1), bg_tint),
+                ("BACKGROUND", (0, 2), (-1, 2), accent_soft),
+                ("BOX", (0, 0), (-1, -1), 0.6, border_col),
                 ("LINEABOVE", (0, 2), (-1, 2), 0.8, accent),
                 ("LINEABOVE", (0, 4), (-1, 4), 0.8, dark),
-                ("TOPPADDING", (0, 0), (-1, -1), 3),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 4.5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4.5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 7),
             ]
         )
     )
-    story.append(totals_tbl)
+    summary_outer = Table([[left_note_box, totals_inner]], colWidths=[98 * mm, 80 * mm])
+    summary_outer.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+            ]
+        )
+    )
+    story.append(summary_outer)
     story.append(Spacer(1, 7 * mm))
 
     story.append(
         Paragraph(
-            "Payment & Treasury Notice: Funds are collected directly by the Merchant Tenant listed above. "
+            "Payment &amp; Treasury Notice: Funds are collected directly by the Merchant Tenant listed above. "
             "OpenIX is self-hosted exchange operations software and does not act as a payment intermediary or escrow holder. "
             "All amounts are computed in exact integer minor units.",
             st_small,
@@ -1447,7 +1619,7 @@ def generate_payment_receipt_pdf(
     tenant: dict[str, Any],
     s: dict[str, Any],
 ) -> bytes:
-    """Generate distinct Payment Receipt PDF with provider reference, verified status & exact minor-unit amount."""
+    """Generate executive logo-branded Payment Receipt PDF with provider reference, verified status & exact minor-unit amount."""
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
@@ -1462,24 +1634,28 @@ def generate_payment_receipt_pdf(
     currency = (payment.get("currency") or invoice.get("currency") or "EUR").upper()
     receipt_ref = f"RCPT-T{int(tenant['id'])}-P{int(payment['id'])}"
     inv_num = str(invoice.get("invoice_number") or f"INV-{invoice.get('id', 0)}")
+    ixp_short = str(s.get("ixp_shortname") or "OpenIX").strip()
+    ixp_name = str(s.get("ixp_name") or ixp_short).strip()
 
+    navy = colors.HexColor("#0b1322")
     dark = colors.HexColor("#0f172a")
-    muted = colors.HexColor("#475569")
+    muted = colors.HexColor("#64748b")
     emerald = colors.HexColor("#059669")
     emerald_bg = colors.HexColor("#ecfdf5")
     border_col = colors.HexColor("#cbd5e1")
+    grid_light = colors.HexColor("#e2e8f0")
     bg_tint = colors.HexColor("#f8fafc")
 
     def _on_page(canvas, doc):
         canvas.saveState()
         w, _ = A4
-        canvas.setStrokeColor(border_col)
-        canvas.setLineWidth(0.5)
+        canvas.setStrokeColor(grid_light)
+        canvas.setLineWidth(0.6)
         canvas.line(16 * mm, 14 * mm, w - 16 * mm, 14 * mm)
         canvas.setFont(font_reg, 7.5)
         canvas.setFillColor(muted)
-        canvas.drawString(16 * mm, 9.5 * mm, f"{seller.get('legal_name') or s.get('ixp_name') or 'OpenIX'} — Payment Receipt")
-        canvas.drawRightString(w - 16 * mm, 9.5 * mm, f"{receipt_ref} | Page {doc.page}")
+        canvas.drawString(16 * mm, 9.5 * mm, f"{seller.get('legal_name') or ixp_name}  ·  Payment Receipt"[:95])
+        canvas.drawRightString(w - 16 * mm, 9.5 * mm, f"{receipt_ref}  |  Page {doc.page}")
         canvas.restoreState()
 
     doc = SimpleDocTemplate(
@@ -1487,21 +1663,61 @@ def generate_payment_receipt_pdf(
         pagesize=A4,
         leftMargin=16 * mm,
         rightMargin=16 * mm,
-        topMargin=16 * mm,
-        bottomMargin=20 * mm,
+        topMargin=14 * mm,
+        bottomMargin=19 * mm,
         title=f"Payment Receipt {receipt_ref}",
     )
 
-    st_title = ParagraphStyle("RcptTitle", fontName=font_bold, fontSize=17, leading=21, textColor=dark)
-    st_badge = ParagraphStyle("RcptBadge", fontName=font_bold, fontSize=9, leading=12, textColor=emerald)
-    st_k = ParagraphStyle("RcptK", fontName=font_bold, fontSize=8.5, leading=11.5, textColor=muted)
-    st_v = ParagraphStyle("RcptV", fontName=font_reg, fontSize=8.5, leading=11.5, textColor=dark)
-    st_small = ParagraphStyle("RcptSmall", fontName=font_ital, fontSize=7.5, leading=10, textColor=muted)
+    st_brand = ParagraphStyle("RcptBrand", fontName=font_bold, fontSize=15, leading=18, textColor=colors.white)
+    st_brand_sub = ParagraphStyle("RcptBrandSub", fontName=font_reg, fontSize=8, leading=10.5, textColor=colors.HexColor("#cbd5e1"))
+    st_hdr_r = ParagraphStyle("RcptHdrR", fontName=font_bold, fontSize=12, leading=15, textColor=colors.white, alignment=2)
+    st_hdr_r_sub = ParagraphStyle("RcptHdrRSub", fontName=font_reg, fontSize=8, leading=11, textColor=colors.HexColor("#cbd5e1"), alignment=2)
+    st_badge = ParagraphStyle("RcptBadge", fontName=font_bold, fontSize=8.2, leading=11, textColor=emerald)
+    st_k = ParagraphStyle("RcptK", fontName=font_bold, fontSize=8.2, leading=11, textColor=muted)
+    st_v = ParagraphStyle("RcptV", fontName=font_reg, fontSize=8.4, leading=11.2, textColor=dark)
+    st_amt = ParagraphStyle("RcptAmt", fontName=font_bold, fontSize=11, leading=14, textColor=emerald)
+    st_small = ParagraphStyle("RcptSmall", fontName=font_ital, fontSize=7.4, leading=10, textColor=muted)
 
     story: list[Any] = []
-
     env_label = str(payment.get("environment") or "sandbox").upper()
     status_label = str(payment.get("payment_status") or "initiated").upper()
+
+    logo_img = _load_pdf_logo_flowable(s, max_w_mm=44.0, max_h_mm=11.5)
+    left_cell: list[Any] = []
+    if logo_img is not None:
+        left_cell.append(logo_img)
+        left_cell.append(Spacer(1, 1.5 * mm))
+        left_cell.append(Paragraph(_html.escape(ixp_name), st_brand_sub))
+    else:
+        left_cell.append(Paragraph(_html.escape(ixp_short), st_brand))
+        if ixp_name.lower() != ixp_short.lower():
+            left_cell.append(Paragraph(_html.escape(ixp_name), st_brand_sub))
+
+    right_cell = [
+        Paragraph("PAYMENT RECEIPT", st_hdr_r),
+        Paragraph(
+            f"{_html.escape(receipt_ref)} &nbsp;|&nbsp; "
+            f"<font backColor='#059669' color='#ffffff'><b>&nbsp;{_html.escape(status_label)}&nbsp;</b></font>",
+            st_hdr_r_sub,
+        ),
+    ]
+    hero_tbl = Table([[left_cell, right_cell]], colWidths=[98 * mm, 80 * mm])
+    hero_tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), navy),
+                ("LINEBELOW", (0, 0), (-1, -1), 2.5, emerald),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 10),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
+                ("LEFTPADDING", (0, 0), (-1, -1), 12),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+            ]
+        )
+    )
+    story.append(hero_tbl)
+    story.append(Spacer(1, 3.5 * mm))
+
     badge_tbl = Table(
         [
             [
@@ -1518,9 +1734,9 @@ def generate_payment_receipt_pdf(
         TableStyle(
             [
                 ("BACKGROUND", (0, 0), (-1, -1), emerald_bg),
-                ("BOX", (0, 0), (-1, -1), 0.8, emerald),
-                ("TOPPADDING", (0, 0), (-1, -1), 6),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("BOX", (0, 0), (-1, -1), 0.7, emerald),
+                ("TOPPADDING", (0, 0), (-1, -1), 5.5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5.5),
                 ("LEFTPADDING", (0, 0), (-1, -1), 8),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 8),
             ]
@@ -1529,42 +1745,45 @@ def generate_payment_receipt_pdf(
     story.append(badge_tbl)
     story.append(Spacer(1, 5 * mm))
 
-    story.append(Paragraph("PAYMENT RECEIPT", st_title))
-    story.append(Spacer(1, 4 * mm))
-
     amount_minor = int(payment.get("amount_minor") or 0)
     refund_minor = int(payment.get("refund_minor") or 0)
     verified_txt = (
         f"Webhook Verified: {'YES' if int(payment.get('webhook_verified') or 0) else 'NO'}  |  "
         f"Provider API Verified: {'YES' if int(payment.get('provider_status_verified') or 0) else 'NO'}"
     )
+    seller_tax = str(seller.get("tax_id") or "").strip()
+    seller_disp = str(seller.get("legal_name") or ixp_name) + (f" (Tax ID: {seller_tax})" if seller_tax else "")
 
     rows = [
-        ("Receipt Reference", receipt_ref),
-        ("Linked Invoice Number", inv_num),
-        ("Merchant / Direct Beneficiary", f"{seller.get('legal_name') or ''} (Tax ID: {seller.get('tax_id') or 'N/A'})"),
-        ("Payer / Participant", f"{buyer.get('legal_name') or 'Participant'} (AS{int(invoice.get('asn') or buyer.get('asn') or 0)})"),
-        ("Payment Provider", str(payment.get("provider_id") or "manual")),
-        ("Environment", env_label),
-        ("Provider Payment Reference", str(payment.get("provider_payment_id") or "N/A")),
-        ("Provider Session ID", str(payment.get("provider_session_id") or "N/A")),
-        ("Idempotency Key", str(payment.get("idempotency_key") or "N/A")),
-        ("Amount Received (Minor-Unit Exact)", format_minor_currency(amount_minor, currency)),
-        ("Refunded Amount", format_minor_currency(refund_minor, currency)),
-        ("Verification Status", verified_txt),
-        ("Recorded Timestamp (UTC)", str(payment.get("updated_at") or payment.get("created_at") or "")),
+        ("Receipt Reference", receipt_ref, False),
+        ("Linked Invoice Number", inv_num, False),
+        ("Merchant / Direct Beneficiary", seller_disp, False),
+        ("Payer / Participant", f"{buyer.get('legal_name') or 'Participant'} (AS{int(invoice.get('asn') or buyer.get('asn') or 0)})", False),
+        ("Payment Provider", str(payment.get("provider_id") or "manual").upper(), False),
+        ("Environment", env_label, False),
+        ("Provider Payment Reference", str(payment.get("provider_payment_id") or "—"), False),
+        ("Provider Session ID", str(payment.get("provider_session_id") or "—"), False),
+        ("Idempotency Key", str(payment.get("idempotency_key") or "—"), False),
+        ("Amount Received", format_minor_currency(amount_minor, currency), True),
+        ("Refunded Amount", format_minor_currency(refund_minor, currency), False),
+        ("Verification Status", verified_txt, False),
+        ("Recorded Timestamp (UTC)", str(payment.get("updated_at") or payment.get("created_at") or ""), False),
     ]
 
-    data = [[Paragraph(_html.escape(k), st_k), Paragraph(_html.escape(v), st_v)] for k, v in rows]
-    tbl = Table(data, colWidths=[62 * mm, 116 * mm])
+    data = [
+        [Paragraph(_html.escape(k), st_k), Paragraph(_html.escape(v), st_amt if is_amt else st_v)]
+        for k, v, is_amt in rows
+    ]
+    tbl = Table(data, colWidths=[58 * mm, 120 * mm])
     tbl.setStyle(
         TableStyle(
             [
                 ("BACKGROUND", (0, 0), (0, -1), bg_tint),
-                ("GRID", (0, 0), (-1, -1), 0.4, border_col),
+                ("BOX", (0, 0), (-1, -1), 0.6, border_col),
+                ("INNERGRID", (0, 0), (-1, -1), 0.4, grid_light),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("TOPPADDING", (0, 0), (-1, -1), 5.5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5.5),
                 ("LEFTPADDING", (0, 0), (-1, -1), 7),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 7),
             ]

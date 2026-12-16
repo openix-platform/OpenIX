@@ -328,16 +328,16 @@ export default function TicketsPage() {
           ) : (
             <>
               <div className="border-b border-slate-200 px-5 py-3 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
-                <div>
+                <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-sm text-slate-900">#{thread.ticket.id} · {thread.ticket.subject}</span>
+                    <span className="font-bold text-sm text-slate-900 break-words">#{thread.ticket.id} · {thread.ticket.subject}</span>
                     {thread.ticket.priority && (
                       <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${priorityBadge(thread.ticket.priority).cls}`}>
                         {priorityBadge(thread.ticket.priority).label}
                       </span>
                     )}
                   </div>
-                  <div className="text-[11px] text-slate-500 font-mono" data-no-translate="1">
+                  <div className="text-[11px] text-slate-500 font-mono break-all" data-no-translate="1">
                     {thread.ticket.asn ? `AS${thread.ticket.asn} · ` : "General · "}{thread.ticket.category} · {thread.ticket.user_email}
                   </div>
                 </div>
@@ -355,11 +355,11 @@ export default function TicketsPage() {
                   const isNoc = m.sender_role === "admin" || m.sender_role === "staff";
                   return (
                     <div key={m.id} className={`flex flex-col ${isNoc ? "items-end" : "items-start"}`}>
-                      <div className={`max-w-[82%] rounded-xl px-4 py-2.5 ${isNoc ? "bg-sky-600 text-white" : "bg-slate-100 text-slate-900"}`}>
-                        <div data-no-translate="1" className={`text-[10px] font-semibold mb-1 ${isNoc ? "text-sky-100" : "text-slate-500"}`}>
+                      <div className={`max-w-[88%] sm:max-w-[82%] min-w-0 rounded-xl px-4 py-2.5 ${isNoc ? "bg-sky-600 text-white" : "bg-slate-100 text-slate-900"}`}>
+                        <div data-no-translate="1" className={`text-[10px] font-semibold mb-1 break-words ${isNoc ? "text-sky-100" : "text-slate-500"}`}>
                           {m.sender_name} ({(m.sender_role || "member").toUpperCase()}) · {(m.created_at || "").slice(11, 19)} UTC
                         </div>
-                        <div className="whitespace-pre-wrap leading-relaxed">{m.body}</div>
+                        <div className="whitespace-pre-wrap break-words leading-relaxed">{m.body}</div>
                       </div>
                     </div>
                   );

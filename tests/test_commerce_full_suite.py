@@ -2574,6 +2574,7 @@ class TestOpenIXCommerceFullSuite(unittest.TestCase):
                 "name": "noc-scoped-write",
                 "mode": "scoped_write",
                 "scopes": ["port_read", "test_read", "ticket_read", "billing_read", "approved_action"],
+                "ip_allowlist": ["127.0.0.1/32"],
                 "require_tls": False,
             },
             headers=self.admin_headers,
@@ -2817,6 +2818,152 @@ class TestOpenIXCommerceFullSuite(unittest.TestCase):
         self.assertFalse(ok_fix["modified_payment_rules"])
         self.assertFalse(ok_fix["modified_privileges"])
         self.assertTrue(ok_fix["requires_human_pr_review"])
+
+    # ------------------------------------------------------------------
+    # TEST 21: MCP v2 Full Admin (22 Tools), Mandatory CIDR, Managed Servers Vault,
+    #          Executive Invoice PDF & Universal 13-Channel Branded HTML Email
+    # ------------------------------------------------------------------
+    def test_21_mcp_full_admin_managed_vault_invoice_pdf_and_branded_email(self):
+        # Enable MCP Bridge v2
+        self.assertEqual(
+            self.client.put(
+                "/api/v1/admin/mcp-v2/settings",
+                json={"mcp_bridge_v2_enabled": True},
+                headers=self.admin_headers,
+            ).status_code,
+            200,
+        )
+
+        # 1. Mandatory CIDR enforcement: empty or 0.0.0.0/0 must be rejected (400)
+        r_empty = self.client.post(
+            "/api/v1/admin/mcp-v2/identities",
+            json={"tenant_id": 1, "name": "bad-no-ip", "mode": "read_only", "ip_allowlist": []},
+            headers=self.admin_headers,
+        )
+        self.assertEqual(r_empty.status_code, 400)
+
+        r_wild = self.client.post(
+            "/api/v1/admin/mcp-v2/identities",
+            json={"tenant_id": 1, "name": "bad-wild-ip", "mode": "read_only", "ip_allowlist": ["0.0.0.0/0"]},
+            headers=self.admin_headers,
+        )
+        self.assertEqual(r_wild.status_code, 400)
+
+        # 2. Full Admin identity with dedicated IP CIDR -> exposes all 22 tools
+        r_full = self.client.post(
+            "/api/v1/admin/mcp-v2/identities",
+            json={
+                "tenant_id": 1,
+                "name": "codex-full-admin",
+                "mode": "full_admin",
+                "ip_allowlist": ["127.0.0.1/32"],
+                "require_tls": False,
+            },
+            headers=self.admin_headers,
+        )
+        self.assertEqual(r_full.status_code, 200, r_full.text)
+        full_tok = r_full.json()["service_token"]
+
+        tlist = self.client.post(
+            "/api/v1/mcp/v2",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            headers={"X-MCP-Token": full_tok},
+        ).json()
+        tool_names = {t["name"] for t in tlist["result"]["tools"]}
+        self.assertGreaterEqual(len(tool_names), 22)
+        for req_tool in (
+            "get_admin_dashboard", "list_members", "manage_member", "get_ticket_details",
+            "reply_ticket", "update_ticket_status", "list_orders", "list_products",
+            "manage_product", "list_invoices", "get_network_health", "list_ai_agents",
+            "manage_ai_agent", "get_system_logs", "list_managed_servers", "run_managed_server_cmd",
+        ):
+            self.assertIn(req_tool, tool_names)
+
+        # Call get_admin_dashboard via MCP
+        dash = self.client.post(
+            "/api/v1/mcp/v2",
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "get_admin_dashboard", "arguments": {}}},
+            headers={"X-MCP-Token": full_tok},
+        ).json()
+        self.assertIn("members", dash["result"]["structuredContent"])
+        self.assertIn("tickets", dash["result"]["structuredContent"])
+
+        # 3. Managed IX Servers Encrypted Vault (never leaks password)
+        r_srv = self.client.post(
+            "/api/v1/admin/mcp-v2/servers",
+            json={
+                "tenant_id": 1,
+                "name": "IST-Test-Router",
+                "role": "ix_switch",
+                "vendor_os": "mikrotik",
+                "host": "198.51.100.10",
+                "port": 22,
+                "username": "noc-ops",
+                "auth_type": "password",
+                "password": "ULTRA_SECRET_ROUTER_PW_99",
+                "read_only_only": True,
+            },
+            headers=self.admin_headers,
+        )
+        self.assertEqual(r_srv.status_code, 200, r_srv.text)
+        self.assertNotIn("ULTRA_SECRET_ROUTER_PW_99", r_srv.text)
+
+        srv_mcp = self.client.post(
+            "/api/v1/mcp/v2",
+            json={"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_managed_servers", "arguments": {}}},
+            headers={"X-MCP-Token": full_tok},
+        )
+        self.assertEqual(srv_mcp.status_code, 200)
+        self.assertNotIn("ULTRA_SECRET_ROUTER_PW_99", srv_mcp.text)
+        self.assertEqual(len(srv_mcp.json()["result"]["structuredContent"]["managed_servers"]), 1)
+
+        # 4. Universal Branded HTML Email across all 13 templates
+        import notifier
+        s = {"ixp_name": "OpenIX Test Exchange", "ixp_shortname": "TestIX", "website": "https://test-ix.example"}
+        for tpl_key in (
+            "welcome", "reset", "twofa", "peering", "ticket", "invoice", "payment",
+            "dunning", "contract", "provisioning", "uptime", "security", "announcement",
+        ):
+            subj, txt, html_doc = notifier.render_email_template(s, tpl_key, {"name": "Alice", "title": "Test Alert", "message": "1. Status:\n- Port: 100G\n- Code: 123456", "code": "123456"})
+            self.assertTrue(subj)
+            self.assertIn("<!DOCTYPE html>", html_doc)
+            self.assertIn("TestIX", html_doc)
+
+        # 5. Executive Branded Invoice PDF renders clean valid PDF bytes
+        conn = database.get_conn()
+        try:
+            s_live = database.get_settings_dict(conn)
+            pdf_bytes = commerce_core.generate_internal_invoice_pdf(
+                invoice={
+                    "invoice_number": "INV-TEST-2026-001",
+                    "status": "paid",
+                    "currency": "EUR",
+                    "subtotal_minor": 0,
+                    "tax_minor": 0,
+                    "tax_rate_bps": 0,
+                    "total_minor": 0,
+                    "paid_minor": 0,
+                    "issued_at": "2026-12-16T00:00:00Z",
+                    "due_at": "2026-12-16T00:00:00Z",
+                    "service_period_start": "2026-12-16",
+                    "service_period_end": "2027-06-16",
+                    "asn": 212513,
+                    "buyer_snapshot_json": json.dumps({"legal_name": "OSNET TELEKOM", "asn": 212513, "email": "noc@osnet.net"}),
+                },
+                lines=[],
+                tenant={
+                    "id": 1,
+                    "legal_name": "OSNET TELEKOMÜNİKASYON DIŞ TİCARET LİMİTED ŞİRKETİ",
+                    "tax_id": "6481768524",
+                    "address": "Kale Mah. 210 Sk. No:12 İç Kapı:1, Finike, 07740 Antalya, Türkiye",
+                    "billing_email": "billing@ver-ix.com",
+                },
+                s=s_live,
+            )
+            self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+            self.assertGreater(len(pdf_bytes), 2000)
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

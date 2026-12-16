@@ -114,7 +114,7 @@ def _load_public_snapshot() -> dict[str, Any]:
             public_profiles = [
                 dict(r)
                 for r in conn.execute(
-                    """SELECT public_slug, company_name, active_asn, updated_at
+                    """SELECT public_slug, company_name, active_asn, created_at AS updated_at
                        FROM users WHERE public_profile_enabled=1 AND public_slug != '' ORDER BY id ASC LIMIT 200"""
                 ).fetchall()
             ]
@@ -323,7 +323,11 @@ def build_ssr_spa_html(raw_html: str, request: Request, full_path: str = "") -> 
                 page_title = f"Member Network Detail — {ixp_short}"
         else:
             page_title = base_title
-    is_private_route = clean_path.startswith(("/admin", "/setup", "/portal", "/dashboard", "/profile", "/tickets", "/contracts", "/switches"))
+    custom_admin_path = "/" + str(s.get("admin_login_path") or "").strip().lstrip("/")
+    priv_prefixes = ("/admin", "/setup", "/portal", "/dashboard", "/profile", "/tickets", "/contracts", "/switches")
+    if custom_admin_path != "/" and custom_admin_path not in priv_prefixes:
+        priv_prefixes = priv_prefixes + (custom_admin_path,)
+    is_private_route = clean_path.startswith(priv_prefixes)
 
     og_img = (s.get("og_image_url") or "").strip() or f"{origin}/slides/slide-1.webp"
     favicon_url = (s.get("favicon_url") or "").strip() or "/brand/openix-favicon.png"
@@ -335,7 +339,8 @@ def build_ssr_spa_html(raw_html: str, request: Request, full_path: str = "") -> 
     first_slide = "/slides/slide-1.webp"
     first_slide_sm = "/slides/slide-1-sm.webp"
     try:
-        for blk in (snap["cms"] or {}).get("homepage", {}).get("layout", []):
+        hp = (snap["cms"] or {}).get("homepage") or {}
+        for blk in hp.get("layout", []):
             if blk.get("type") == "hero" and blk.get("props", {}).get("slides"):
                 img0 = str(blk["props"]["slides"][0].get("image") or "").strip()
                 if img0:
@@ -351,20 +356,24 @@ def build_ssr_spa_html(raw_html: str, request: Request, full_path: str = "") -> 
 
     # Build Rich Schema.org JSON-LD @graph (Organization + WebSite + Service + Dataset + FAQPage + BreadcrumbList)
     same_as = [u for u in (ex.get("manrs_url"), ex.get("euroix_url")) if u]
+    org_node: dict[str, Any] = {
+        "@type": "Organization",
+        "@id": f"{origin}/#organization",
+        "name": ixp_name,
+        "alternateName": ixp_short,
+        "url": origin,
+        "logo": {"@type": "ImageObject", "url": logo_url},
+    }
+    if ex.get("noc_email"):
+        org_node["email"] = ex["noc_email"]
+    if city or country:
+        org_node["address"] = {"@type": "PostalAddress", "addressLocality": city, "addressCountry": country}
+    if same_as:
+        org_node["sameAs"] = same_as
     json_ld = {
         "@context": "https://schema.org",
         "@graph": [
-            {
-                "@type": "Organization",
-                "@id": f"{origin}/#organization",
-                "name": ixp_name,
-                "alternateName": ixp_short,
-                "url": origin,
-                "logo": {"@type": "ImageObject", "url": logo_url},
-                "email": ex.get("noc_email") or None,
-                "address": {"@type": "PostalAddress", "addressLocality": city, "addressCountry": country} if (city or country) else None,
-                "sameAs": same_as or None,
-            },
+            org_node,
             {
                 "@type": "WebSite",
                 "@id": f"{origin}/#website",

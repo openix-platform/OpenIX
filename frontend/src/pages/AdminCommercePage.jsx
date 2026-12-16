@@ -91,12 +91,29 @@ const TRIAL_POST_POLICIES = [
 ];
 
 const MCP_SCOPES = [
-  { id: "port_read", label: "port_read", desc: "Read switch ports, VLANs & optics" },
-  { id: "test_read", label: "test_read", desc: "Read IPv4/IPv6 QA & diagnostic runs" },
-  { id: "ticket_read", label: "ticket_read", desc: "Read NOC tickets & provisioning status" },
-  { id: "billing_read", label: "billing_read", desc: "Read invoices & subscription states" },
-  { id: "approved_action", label: "approved_action", desc: "Execute pre-approved scoped writes" },
+  { id: "full_admin", label: "full_admin", desc: "Full Read & Write Management across OpenIX (all 22 MCP tools)" },
+  { id: "port_read", label: "port_read", desc: "Read switch ports, VLANs, optics & dashboard KPIs" },
+  { id: "test_read", label: "test_read", desc: "Read IPv4/IPv6 QA, network health & diagnostic runs" },
+  { id: "ticket_read", label: "ticket_read", desc: "Read support tickets & conversation threads" },
+  { id: "ticket_write", label: "ticket_write", desc: "Reply to tickets, update status & priority" },
+  { id: "members_read", label: "members_read", desc: "List & search connected IXP members / ASNs" },
+  { id: "members_write", label: "members_write", desc: "Create, edit & change status of IXP members" },
+  { id: "billing_read", label: "billing_read", desc: "Read invoices, orders & subscription states" },
+  { id: "commerce_read", label: "commerce_read", desc: "Read catalog products & pricing" },
+  { id: "commerce_write", label: "commerce_write", desc: "Create & update catalog products & pricing" },
+  { id: "ai_read", label: "ai_read", desc: "List configured AI Studio agents & failover" },
+  { id: "ai_write", label: "ai_write", desc: "Enable/disable or tune AI Studio agents" },
+  { id: "logs_read", label: "logs_read", desc: "Read system audit & MCP access logs" },
+  { id: "server_read", label: "server_read", desc: "List managed IX servers & run read-only diagnostics" },
+  { id: "server_write", label: "server_write", desc: "Execute authorized management commands over SSH" },
+  { id: "approved_action", label: "approved_action", desc: "Propose router templates & isolated branch diffs" },
 ];
+const READ_ONLY_SCOPE_IDS = new Set([
+  "port_read", "test_read", "ticket_read", "billing_read",
+  "members_read", "commerce_read", "ai_read", "logs_read", "server_read",
+]);
+const DEFAULT_READ_ONLY_SCOPE_LIST = Array.from(READ_ONLY_SCOPE_IDS);
+const ALL_SCOPE_LIST = MCP_SCOPES.map((s) => s.id);
 
 const AGENT_PROFILE_TABS = [
   { key: "antigravity", label: "Antigravity" },
@@ -209,6 +226,7 @@ function ToggleSwitch({ checked, disabled, onChange, label, sublabel, accent = "
         }`}
       >
         <span
+          style={{ backgroundColor: "#ffffff" }}
           className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
             checked ? "translate-x-4" : "translate-x-1"
           }`}
@@ -378,16 +396,20 @@ export default function AdminCommercePage() {
   const [activeAgentTab, setActiveAgentTab] = useState("antigravity");
   const [revealedToken, setRevealedToken] = useState(null);
   const [showCreateIdentity, setShowCreateIdentity] = useState(false);
+  const [editingIdentityId, setEditingIdentityId] = useState(null);
   const [identityForm, setIdentityForm] = useState({
     name: "",
     mode: "read_only",
-    scopes: ["port_read", "test_read", "ticket_read", "billing_read"],
+    scopes: [...DEFAULT_READ_ONLY_SCOPE_LIST],
     allowed_pops: "",
     allowed_asns: "",
     ip_allowlist: "",
     rate_limit_per_min: 60,
     require_tls: true,
   });
+  const [mcpServers, setMcpServers] = useState([]);
+  const [mcpSwitches, setMcpSwitches] = useState([]);
+  const [serverModal, setServerModal] = useState(null);
   const [heartbeatModal, setHeartbeatModal] = useState(false);
   const [heartbeatToken, setHeartbeatToken] = useState("");
 
@@ -523,18 +545,21 @@ export default function AdminCommercePage() {
             setWorkspaceData((prev) => ({ ...prev, subscriptions: wsRes.subscriptions }));
           }
         } else if (tab === "mcp") {
-          const [hRes, idRes, profRes, dbgRes, audRes] = await Promise.all([
+          const [hRes, idRes, profRes, dbgRes, audRes, srvRes] = await Promise.all([
             apiGet(`/admin/mcp-v2/health?tenant_id=${tid}`),
             apiGet(`/admin/mcp-v2/identities?tenant_id=${tid}`),
             apiGet("/admin/mcp-v2/profiles"),
             apiGet("/admin/mcp-v2/debug"),
             apiGet(`/admin/mcp-v2/audit?tenant_id=${tid}&limit=80`),
+            apiGet(`/admin/mcp-v2/servers?tenant_id=${tid}`).catch(() => ({ servers: [], switches: [] })),
           ]);
           setMcpHealth(hRes);
           setMcpIdentities(Array.isArray(idRes?.identities) ? idRes.identities : []);
           setMcpProfiles(profRes);
           setMcpDebug(dbgRes || { mcp_debug_enabled: false, debug_expires_at: null, max_ttl_minutes: 60 });
           setMcpAudit(Array.isArray(audRes?.audit) ? audRes.audit : []);
+          setMcpServers(Array.isArray(srvRes?.servers) ? srvRes.servers : []);
+          setMcpSwitches(Array.isArray(srvRes?.switches) ? srvRes.switches : []);
         }
       } catch (err) {
         toast({ icon: "error", title: "Failed to load tab data", text: err.message });
@@ -1295,41 +1320,139 @@ export default function AdminCommercePage() {
         .map((x) => parseInt(x.trim(), 10))
         .filter((n) => Number.isFinite(n) && n > 0);
       const cidrs = identityForm.ip_allowlist.split(",").map((x) => x.trim()).filter(Boolean);
+      if (cidrs.length === 0) {
+        toast({ icon: "warning", title: "IP Allowlist Required", text: "Enter at least one dedicated IP or CIDR (e.g. 203.0.113.10/32). Wildcard 0.0.0.0/0 is blocked." });
+        setBusyAction("");
+        return;
+      }
       const scopes =
-        identityForm.mode === "read_only"
-          ? identityForm.scopes.filter((s) => s !== "approved_action")
-          : identityForm.scopes;
-      const res = await apiSend("/admin/mcp-v2/identities", "POST", {
-        tenant_id: selectedTenantId,
-        name: identityForm.name,
-        mode: identityForm.mode,
-        scopes,
-        allowed_pops: pops,
-        allowed_asns: asns,
-        ip_allowlist: cidrs,
-        rate_limit_per_min: Number(identityForm.rate_limit_per_min || 60),
-        require_tls: Boolean(identityForm.require_tls),
-      });
-      setRevealedToken({
-        name: res?.name || identityForm.name,
-        token: res?.service_token || "",
-        prefix: res?.token_prefix || "",
-      });
+        identityForm.mode === "full_admin"
+          ? [...ALL_SCOPE_LIST]
+          : identityForm.mode === "read_only"
+            ? identityForm.scopes.filter((s) => READ_ONLY_SCOPE_IDS.has(s))
+            : identityForm.scopes;
+      if (editingIdentityId) {
+        await apiSend(`/admin/mcp-v2/identities/${editingIdentityId}`, "PUT", {
+          name: identityForm.name,
+          mode: identityForm.mode,
+          scopes,
+          allowed_pops: pops,
+          allowed_asns: asns,
+          ip_allowlist: cidrs,
+          rate_limit_per_min: Number(identityForm.rate_limit_per_min || 60),
+          require_tls: Boolean(identityForm.require_tls),
+        });
+        toast({ icon: "success", title: "MCP Identity Updated", text: `${identityForm.name} (${identityForm.mode})` });
+      } else {
+        const res = await apiSend("/admin/mcp-v2/identities", "POST", {
+          tenant_id: selectedTenantId,
+          name: identityForm.name,
+          mode: identityForm.mode,
+          scopes,
+          allowed_pops: pops,
+          allowed_asns: asns,
+          ip_allowlist: cidrs,
+          rate_limit_per_min: Number(identityForm.rate_limit_per_min || 60),
+          require_tls: Boolean(identityForm.require_tls),
+        });
+        setRevealedToken({
+          name: res?.name || identityForm.name,
+          token: res?.service_token || "",
+          prefix: res?.token_prefix || "",
+        });
+        toast({ icon: "success", title: "NOC Service Identity Created", text: "Copy the one-time service token now." });
+      }
       setShowCreateIdentity(false);
+      setEditingIdentityId(null);
       setIdentityForm({
         name: "",
         mode: "read_only",
-        scopes: ["port_read", "test_read", "ticket_read", "billing_read"],
+        scopes: [...DEFAULT_READ_ONLY_SCOPE_LIST],
         allowed_pops: "",
         allowed_asns: "",
         ip_allowlist: "",
         rate_limit_per_min: 60,
         require_tls: true,
       });
-      toast({ icon: "success", title: "NOC Service Identity Created", text: "Copy the one-time service token now." });
       await loadTabData("mcp", selectedTenantId);
     } catch (err) {
-      toast({ icon: "error", title: "Create Identity Failed", text: err.message });
+      toast({ icon: "error", title: editingIdentityId ? "Update Identity Failed" : "Create Identity Failed", text: err.message });
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleSaveServer = async (e) => {
+    e.preventDefault();
+    if (!serverModal) return;
+    setBusyAction("save_srv");
+    try {
+      const payload = {
+        tenant_id: selectedTenantId,
+        name: serverModal.name,
+        role: serverModal.role || "ix_switch",
+        vendor_os: serverModal.vendor_os || "mikrotik",
+        host: serverModal.host,
+        port: Number(serverModal.port || 22),
+        protocol: "ssh",
+        username: serverModal.username,
+        auth_type: serverModal.auth_type || "password",
+        password: serverModal.password || "",
+        ssh_private_key: serverModal.ssh_private_key || "",
+        router_ip_restriction_note: serverModal.router_ip_restriction_note || "",
+        read_only_only: Boolean(serverModal.read_only_only),
+        notes: serverModal.notes || "",
+        is_active: true,
+      };
+      if (serverModal.id) {
+        await apiSend(`/admin/mcp-v2/servers/${serverModal.id}`, "PUT", payload);
+        toast({ icon: "success", title: "Managed IX Server Updated", text: `${serverModal.name} (${serverModal.host})` });
+      } else {
+        await apiSend("/admin/mcp-v2/servers", "POST", payload);
+        toast({ icon: "success", title: "Managed IX Server Saved (Encrypted)", text: `${serverModal.name} (${serverModal.host})` });
+      }
+      setServerModal(null);
+      await loadTabData("mcp", selectedTenantId);
+    } catch (err) {
+      toast({ icon: "error", title: "Save Server Failed", text: err.message });
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleTestServer = async (srv) => {
+    setBusyAction(`test_srv_${srv.id}`);
+    try {
+      const res = await apiSend(`/admin/mcp-v2/servers/${srv.id}/test`, "POST", {});
+      toast({
+        icon: res?.ok ? "success" : "error",
+        title: res?.ok ? `SSH Connected: ${srv.name}` : `SSH Test Failed: ${srv.name}`,
+        text: (res?.stdout || res?.stderr || "Check host, port, credentials, and router IP firewall.").slice(0, 220),
+      });
+      await loadTabData("mcp", selectedTenantId);
+    } catch (err) {
+      toast({ icon: "error", title: "SSH Test Failed", text: err.message });
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleDeleteServer = async (srv) => {
+    const ok = await swal({
+      icon: "warning",
+      title: `Remove Managed Server '${srv.name}'?`,
+      text: "Stored encrypted SSH credentials will be deleted permanently.",
+      confirmText: "Delete Server",
+      cancelText: "Cancel",
+    });
+    if (!ok) return;
+    setBusyAction(`del_srv_${srv.id}`);
+    try {
+      await apiSend(`/admin/mcp-v2/servers/${srv.id}`, "DELETE");
+      toast({ icon: "success", title: "Server Removed", text: srv.name });
+      await loadTabData("mcp", selectedTenantId);
+    } catch (err) {
+      toast({ icon: "error", title: "Delete Failed", text: err.message });
     } finally {
       setBusyAction("");
     }
@@ -1453,7 +1576,9 @@ export default function AdminCommercePage() {
   const activeProfileCopyText = useMemo(() => {
     if (!activeAgentProfile) return "";
     if (activeAgentProfile.toml) {
-      return `${activeAgentProfile.toml}\n# JSON alternative:\n${JSON.stringify(activeAgentProfile.json, null, 2)}`;
+      const cliPart = activeAgentProfile.cli_command ? `# 1-Click Persistent CLI Registration:\n${activeAgentProfile.cli_command}\n\n` : "";
+      const pathHint = activeAgentProfile.config_toml_path ? `# Or save in ${activeAgentProfile.config_toml_path}:\n` : "";
+      return `${cliPart}${pathHint}${activeAgentProfile.toml}\n# JSON alternative:\n${JSON.stringify(activeAgentProfile.json, null, 2)}`;
     }
     if (activeAgentProfile.cli_command) {
       return `# CLI:\n${activeAgentProfile.cli_command}\n\n# .mcp.json:\n${JSON.stringify(activeAgentProfile.dot_mcp_json, null, 2)}`;
@@ -3619,12 +3744,25 @@ export default function AdminCommercePage() {
                   NOC Service Identities ({mcpIdentities.length})
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Default strictly <code className="font-mono">read_only</code>. Supports per-identity scopes, PoP/ASN allowlists, CIDR restrictions &amp; TLS enforcement.
+                  Supports <code className="font-mono">read_only</code>, <code className="font-mono">scoped_write</code>, and <code className="font-mono">full_admin</code> (all 22 MCP tools). <strong>Dedicated IP/CIDR allowlist is mandatory</strong> on every identity (wildcard <code className="font-mono">0.0.0.0/0</code> rejected).
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowCreateIdentity(true)}
+                onClick={() => {
+                  setEditingIdentityId(null);
+                  setIdentityForm({
+                    name: "",
+                    mode: "read_only",
+                    scopes: [...DEFAULT_READ_ONLY_SCOPE_LIST],
+                    allowed_pops: "",
+                    allowed_asns: "",
+                    ip_allowlist: "",
+                    rate_limit_per_min: 60,
+                    require_tls: true,
+                  });
+                  setShowCreateIdentity(true);
+                }}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
               >
                 <Plus className="h-3.5 w-3.5" /> Create NOC Identity
@@ -3654,19 +3792,22 @@ export default function AdminCommercePage() {
                             <div className="font-mono text-[11px] text-slate-500">{id.token_prefix}... · {id.rate_limit_per_min}/min</div>
                           </td>
                           <td className="px-4 py-3">
-                            <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase ${id.mode === "scoped_write" ? "border-amber-200 bg-amber-50 text-amber-800" : "border-sky-200 bg-sky-50 text-sky-700"}`}>
+                            <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase ${id.mode === "full_admin" ? "border-emerald-300 bg-emerald-50 text-emerald-800" : id.mode === "scoped_write" ? "border-amber-200 bg-amber-50 text-amber-800" : "border-sky-200 bg-sky-50 text-sky-700"}`}>
                               {id.mode}
                             </span>
                             <div className="mt-1 flex flex-wrap gap-1">
-                              {(id.scopes || []).map((sc) => (
+                              {(id.scopes || []).slice(0, 6).map((sc) => (
                                 <span key={sc} className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono text-slate-700">{sc}</span>
                               ))}
+                              {(id.scopes || []).length > 6 && (
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono text-slate-500">+{(id.scopes || []).length - 6} more</span>
+                              )}
                             </div>
                           </td>
                           <td className="px-4 py-3 font-mono text-[11px] text-slate-600">
                             <div>PoPs: {(id.allowed_pops || []).join(", ") || "All"}</div>
                             <div>ASNs: {(id.allowed_asns || []).join(", ") || "All"}</div>
-                            <div>CIDRs: {(id.ip_allowlist || []).join(", ") || "Any (TLS=" + (id.require_tls ? "Req" : "Opt") + ")"}</div>
+                            <div>CIDRs: {(id.ip_allowlist || []).join(", ") || "REQUIRED — Edit to add"}</div>
                           </td>
                           <td className="px-4 py-3">
                             <span className={`rounded border px-2 py-0.5 text-[10px] font-bold uppercase ${statusPillClass(!id.is_active ? "revoked" : (hInfo?.state || "active"))}`}>
@@ -3676,6 +3817,26 @@ export default function AdminCommercePage() {
                           <td className="px-4 py-3 text-right whitespace-nowrap space-x-1">
                             {id.is_active && (
                               <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingIdentityId(id.id);
+                                    setIdentityForm({
+                                      name: id.name || "",
+                                      mode: id.mode || "read_only",
+                                      scopes: Array.isArray(id.scopes) && id.scopes.length ? id.scopes : [...DEFAULT_READ_ONLY_SCOPE_LIST],
+                                      allowed_pops: (id.allowed_pops || []).join(", "),
+                                      allowed_asns: (id.allowed_asns || []).join(", "),
+                                      ip_allowlist: (id.ip_allowlist || []).join(", "),
+                                      rate_limit_per_min: Number(id.rate_limit_per_min || 60),
+                                      require_tls: Boolean(id.require_tls),
+                                    });
+                                    setShowCreateIdentity(true);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                >
+                                  <Edit3 className="h-3 w-3" /> Edit
+                                </button>
                                 <button
                                   type="button"
                                   disabled={busyAction === `rot_${id.id}`}
@@ -3698,6 +3859,140 @@ export default function AdminCommercePage() {
                         </tr>
                       );
                     })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Managed IX Servers & Routers Vault (Encrypted SSH Credentials for MCP Agents) */}
+          <div className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-4">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Server className="h-4 w-4 text-sky-600" />
+                  Managed IX Servers &amp; Routers Vault ({mcpServers.length} Vault · {mcpSwitches.length} Switches)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Save encrypted SSH credentials for Route Servers, IX switches, and edge hosts so authorized Codex / Antigravity MCP agents can diagnose and manage them safely via <code className="font-mono">run_managed_server_cmd</code>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setServerModal({
+                    id: null,
+                    name: "",
+                    role: "ix_switch",
+                    vendor_os: "mikrotik",
+                    host: "",
+                    port: 22,
+                    username: "admin",
+                    auth_type: "password",
+                    password: "",
+                    ssh_private_key: "",
+                    read_only_only: false,
+                    router_ip_restriction_note: "SSH/API firewall restricted to OpenIX server IP",
+                    notes: "",
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-700"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add Managed IX Server
+              </button>
+            </div>
+            <div className="mx-5 mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[11px] text-amber-900 flex items-start gap-2">
+              <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+              <span>
+                <strong>Router Security Recommendation:</strong> Restrict SSH/API management access on your MikroTik, BIRD, FRR, or switch firewalls exclusively to this OpenIX server&apos;s IP address. Stored passwords and SSH private keys are encrypted at rest (Encrypt-then-MAC) and are <strong>never</strong> returned in MCP responses.
+              </span>
+            </div>
+            <div className="overflow-x-auto mt-3">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-[11px] font-semibold uppercase text-slate-500 border-y border-slate-200">
+                  <tr>
+                    <th className="px-4 py-2.5">Server / Role</th>
+                    <th className="px-4 py-2.5">Host &amp; SSH User</th>
+                    <th className="px-4 py-2.5">Access Guard</th>
+                    <th className="px-4 py-2.5">Last SSH Test</th>
+                    <th className="px-4 py-2.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {mcpServers.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                        No dedicated servers stored in vault yet. {mcpSwitches.length > 0 ? `(${mcpSwitches.length} configured IX switch(es) are also accessible via target_type="switch".)` : ""}
+                      </td>
+                    </tr>
+                  ) : (
+                    mcpServers.map((srv) => (
+                      <tr key={srv.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-3">
+                          <div className="font-bold text-slate-900">{srv.name}</div>
+                          <div className="text-[11px] font-mono text-slate-500">{srv.role} · {srv.vendor_os}</div>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-[11px] text-slate-700">
+                          <div>{srv.host}:{srv.port}</div>
+                          <div className="text-slate-500">{srv.username} ({srv.auth_type}{srv.has_secret ? " · Encrypted" : " · No secret"})</div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className={`rounded border px-2 py-0.5 text-[10px] font-bold uppercase ${srv.read_only_only ? "border-sky-200 bg-sky-50 text-sky-700" : "border-amber-200 bg-amber-50 text-amber-800"}`}>
+                            {srv.read_only_only ? "Read-Only Lock" : "Read + Write"}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-[11px]">
+                          {srv.last_test_at ? (
+                            <span className={`font-mono font-semibold ${srv.last_test_ok ? "text-emerald-700" : "text-red-700"}`}>
+                              {srv.last_test_ok ? "PASS" : "FAIL"} · {String(srv.last_test_at).slice(0, 16)}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">Not tested</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap space-x-1">
+                          <button
+                            type="button"
+                            disabled={busyAction === `test_srv_${srv.id}`}
+                            onClick={() => handleTestServer(srv)}
+                            className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] font-semibold text-sky-700 hover:bg-sky-100"
+                          >
+                            {busyAction === `test_srv_${srv.id}` ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />} Test SSH
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setServerModal({
+                                id: srv.id,
+                                name: srv.name,
+                                role: srv.role,
+                                vendor_os: srv.vendor_os,
+                                host: srv.host,
+                                port: srv.port,
+                                username: srv.username,
+                                auth_type: srv.auth_type || "password",
+                                password: "",
+                                ssh_private_key: "",
+                                read_only_only: Boolean(srv.read_only_only),
+                                router_ip_restriction_note: srv.router_ip_restriction_note || "",
+                                notes: srv.notes || "",
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            <Edit3 className="h-3 w-3" /> Edit
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction === `del_srv_${srv.id}`}
+                            onClick={() => handleDeleteServer(srv)}
+                            className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))
                   )}
                 </tbody>
               </table>
@@ -4542,13 +4837,13 @@ export default function AdminCommercePage() {
         </ModalShell>
       )}
 
-      {/* Create MCP v2 NOC Service Identity Modal */}
+      {/* Create / Edit MCP v2 NOC Service Identity Modal */}
       {showCreateIdentity && (
         <ModalShell
-          title="Create MCP Bridge v2 NOC Service Identity"
-          subtitle="Default mode is strictly read_only. Service token is shown once upon creation."
-          maxWidth="max-w-xl"
-          onClose={() => setShowCreateIdentity(false)}
+          title={editingIdentityId ? "Edit MCP Bridge v2 Service Identity" : "Create MCP Bridge v2 NOC Service Identity"}
+          subtitle="Dedicated IP/CIDR allowlist is mandatory on all MCP identities. Wildcard 0.0.0.0/0 is rejected."
+          maxWidth="max-w-2xl"
+          onClose={() => { setShowCreateIdentity(false); setEditingIdentityId(null); }}
         >
           <form onSubmit={handleCreateIdentity} className="space-y-3.5">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -4559,7 +4854,7 @@ export default function AdminCommercePage() {
                   minLength={2}
                   value={identityForm.name}
                   onChange={(e) => setIdentityForm((p) => ({ ...p, name: e.target.value }))}
-                  placeholder="e.g. noc-triage-readonly"
+                  placeholder="e.g. codex-full-ops"
                   className={INPUT_CLS}
                 />
               </div>
@@ -4567,23 +4862,37 @@ export default function AdminCommercePage() {
                 <label className={LABEL_CLS}>Access Mode</label>
                 <select
                   value={identityForm.mode}
-                  onChange={(e) => setIdentityForm((p) => ({ ...p, mode: e.target.value }))}
+                  onChange={(e) => {
+                    const nextMode = e.target.value;
+                    setIdentityForm((p) => ({
+                      ...p,
+                      mode: nextMode,
+                      scopes:
+                        nextMode === "full_admin"
+                          ? [...ALL_SCOPE_LIST]
+                          : nextMode === "read_only"
+                            ? p.scopes.filter((s) => READ_ONLY_SCOPE_IDS.has(s))
+                            : p.scopes,
+                    }));
+                  }}
                   className={INPUT_CLS}
                 >
-                  <option value="read_only">read_only (Default &amp; Recommended)</option>
-                  <option value="scoped_write">scoped_write (Requires approved_action)</option>
+                  <option value="read_only">read_only (Default Safe Diagnostics)</option>
+                  <option value="scoped_write">scoped_write (Granular Write Scopes)</option>
+                  <option value="full_admin">full_admin (Full 22-Tool Management)</option>
                 </select>
               </div>
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
-              <div className="text-[11px] font-bold text-slate-800">Scopes</div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2 max-h-60 overflow-y-auto">
+              <div className="text-[11px] font-bold text-slate-800">Scopes ({identityForm.scopes.length} selected)</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {MCP_SCOPES.map((sc) => {
-                  const disabled = sc.id === "approved_action" && identityForm.mode === "read_only";
-                  const checked = !disabled && identityForm.scopes.includes(sc.id);
+                  const isWriteScope = !READ_ONLY_SCOPE_IDS.has(sc.id);
+                  const disabled = (isWriteScope && identityForm.mode === "read_only") || identityForm.mode === "full_admin";
+                  const checked = identityForm.mode === "full_admin" || (!disabled && identityForm.scopes.includes(sc.id));
                   return (
-                    <label key={sc.id} className={`flex items-start gap-2 text-xs ${disabled ? "opacity-50" : "cursor-pointer"}`}>
+                    <label key={sc.id} className={`flex items-start gap-2 text-xs ${disabled ? "opacity-60" : "cursor-pointer"}`}>
                       <input
                         type="checkbox"
                         disabled={disabled}
@@ -4598,7 +4907,7 @@ export default function AdminCommercePage() {
                         }}
                         className="mt-0.5 rounded border-slate-300 text-emerald-600"
                       />
-                      <span>
+                      <span className="min-w-0">
                         <strong className="font-mono text-slate-900">{sc.label}</strong>
                         <span className="block text-[10px] text-slate-500">{sc.desc}</span>
                       </span>
@@ -4610,7 +4919,7 @@ export default function AdminCommercePage() {
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className={LABEL_CLS}>PoP Allowlist (CSV)</label>
+                <label className={LABEL_CLS}>PoP Allowlist (CSV, optional)</label>
                 <input
                   value={identityForm.allowed_pops}
                   onChange={(e) => setIdentityForm((p) => ({ ...p, allowed_pops: e.target.value }))}
@@ -4619,20 +4928,21 @@ export default function AdminCommercePage() {
                 />
               </div>
               <div>
-                <label className={LABEL_CLS}>ASN Allowlist (CSV)</label>
+                <label className={LABEL_CLS}>ASN Allowlist (CSV, optional)</label>
                 <input
                   value={identityForm.allowed_asns}
                   onChange={(e) => setIdentityForm((p) => ({ ...p, allowed_asns: e.target.value }))}
-                  placeholder="64512, 64550"
+                  placeholder="212513, 64550"
                   className={`${INPUT_CLS} font-mono`}
                 />
               </div>
               <div>
-                <label className={LABEL_CLS}>CIDR IP Allowlist (CSV)</label>
+                <label className={LABEL_CLS}>Dedicated IP / CIDR Allowlist (REQUIRED)</label>
                 <input
+                  required
                   value={identityForm.ip_allowlist}
                   onChange={(e) => setIdentityForm((p) => ({ ...p, ip_allowlist: e.target.value }))}
-                  placeholder="10.0.0.0/8, 198.51.100.0/24"
+                  placeholder="203.0.113.10/32, 10.0.0.0/24"
                   className={`${INPUT_CLS} font-mono`}
                 />
               </div>
@@ -4662,9 +4972,106 @@ export default function AdminCommercePage() {
                 </div>
               </div>
               <div className="flex gap-2">
-                <button type="button" onClick={() => setShowCreateIdentity(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button>
-                <button type="submit" disabled={busyAction === "create_ident"} className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white">Create Identity</button>
+                <button type="button" onClick={() => { setShowCreateIdentity(false); setEditingIdentityId(null); }} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button>
+                <button type="submit" disabled={busyAction === "create_ident"} className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white">
+                  {editingIdentityId ? "Save Changes" : "Create Identity"}
+                </button>
               </div>
+            </div>
+          </form>
+        </ModalShell>
+      )}
+
+      {/* Add / Edit Managed IX Server Modal */}
+      {serverModal && (
+        <ModalShell
+          title={serverModal.id ? `Edit Managed IX Server: ${serverModal.name}` : "Add Managed IX Server / Router"}
+          subtitle="Credentials are encrypted with Encrypt-then-MAC and never returned via MCP. Restrict router SSH firewall to OpenIX IP."
+          maxWidth="max-w-xl"
+          onClose={() => setServerModal(null)}
+        >
+          <form onSubmit={handleSaveServer} className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className={LABEL_CLS}>Server Name</label>
+                <input required value={serverModal.name} onChange={(e) => setServerModal((p) => ({ ...p, name: e.target.value }))} placeholder="e.g. IST-Core-MikroTik-01" className={INPUT_CLS} />
+              </div>
+              <div>
+                <label className={LABEL_CLS}>Role</label>
+                <select value={serverModal.role} onChange={(e) => setServerModal((p) => ({ ...p, role: e.target.value }))} className={INPUT_CLS}>
+                  <option value="ix_switch">IX Switch / Core Fabric</option>
+                  <option value="route_server">Route Server (BIRD / OpenBGPD)</option>
+                  <option value="edge_router">Edge / Border Router</option>
+                  <option value="speedtest_node">Speed Test Node</option>
+                  <option value="app_host">Application / Utility Host</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
+              <div>
+                <label className={LABEL_CLS}>Vendor / OS</label>
+                <select value={serverModal.vendor_os} onChange={(e) => setServerModal((p) => ({ ...p, vendor_os: e.target.value }))} className={INPUT_CLS}>
+                  <option value="mikrotik">MikroTik RouterOS</option>
+                  <option value="linux_bird">Linux / BIRD2</option>
+                  <option value="ubuntu">Ubuntu / Debian</option>
+                  <option value="arista">Arista EOS</option>
+                  <option value="cisco">Cisco IOS / NX-OS</option>
+                  <option value="juniper">Juniper Junos</option>
+                  <option value="huawei">Huawei VRP</option>
+                  <option value="nokia">Nokia SR OS</option>
+                  <option value="proxmox">Proxmox VE</option>
+                  <option value="vyos">VyOS / FRR</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2">
+                  <label className={LABEL_CLS}>Host / IP</label>
+                  <input required value={serverModal.host} onChange={(e) => setServerModal((p) => ({ ...p, host: e.target.value }))} placeholder="203.0.113.5" className={`${INPUT_CLS} font-mono`} />
+                </div>
+                <div>
+                  <label className={LABEL_CLS}>SSH Port</label>
+                  <input type="number" min={1} max={65535} value={serverModal.port} onChange={(e) => setServerModal((p) => ({ ...p, port: Number(e.target.value) }))} className={`${INPUT_CLS} font-mono`} />
+                </div>
+              </div>
+              <div>
+                <label className={LABEL_CLS}>SSH Username</label>
+                <input required value={serverModal.username} onChange={(e) => setServerModal((p) => ({ ...p, username: e.target.value }))} className={`${INPUT_CLS} font-mono`} />
+              </div>
+              <div>
+                <label className={LABEL_CLS}>Authentication Type</label>
+                <select value={serverModal.auth_type} onChange={(e) => setServerModal((p) => ({ ...p, auth_type: e.target.value }))} className={INPUT_CLS}>
+                  <option value="password">Password (Encrypted)</option>
+                  <option value="ssh_key">SSH Private Key (Encrypted)</option>
+                </select>
+              </div>
+            </div>
+
+            {serverModal.auth_type === "ssh_key" ? (
+              <div>
+                <label className={LABEL_CLS}>SSH Private Key {serverModal.id ? "(leave blank to keep saved key)" : ""}</label>
+                <textarea rows={4} value={serverModal.ssh_private_key} onChange={(e) => setServerModal((p) => ({ ...p, ssh_private_key: e.target.value }))} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" className={`${INPUT_CLS} font-mono`} />
+              </div>
+            ) : (
+              <div>
+                <label className={LABEL_CLS}>SSH Password {serverModal.id ? "(leave blank to keep saved password)" : ""}</label>
+                <PasswordInput value={serverModal.password} onChange={(e) => setServerModal((p) => ({ ...p, password: e.target.value }))} placeholder={serverModal.id ? "•••••••• (unchanged)" : "Router SSH password"} className={`${INPUT_CLS} font-mono`} />
+              </div>
+            )}
+
+            <div>
+              <label className={LABEL_CLS}>Router IP Firewall Restriction Note</label>
+              <input value={serverModal.router_ip_restriction_note} onChange={(e) => setServerModal((p) => ({ ...p, router_ip_restriction_note: e.target.value }))} placeholder="e.g. /ip service set ssh address=45.196.232.178/32" className={`${INPUT_CLS} font-mono`} />
+            </div>
+
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+              <input type="checkbox" checked={Boolean(serverModal.read_only_only)} onChange={(e) => setServerModal((p) => ({ ...p, read_only_only: e.target.checked }))} className="rounded border-slate-300 text-emerald-600" />
+              Lock this server to read-only diagnostics only (blocks config/write SSH commands even for full_admin)
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setServerModal(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button>
+              <button type="submit" disabled={busyAction === "save_srv"} className="rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-700">
+                {serverModal.id ? "Save Server" : "Store Encrypted Server"}
+              </button>
             </div>
           </form>
         </ModalShell>

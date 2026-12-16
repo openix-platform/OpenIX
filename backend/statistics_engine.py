@@ -123,7 +123,8 @@ def _facility_matches_switch(fac: dict[str, Any], sw_facility: str) -> bool:
         return False
     # Exact or substring match against facility name, shortname, or city (Turkish I-safe ASCII fold)
     def _fold(val: str) -> str:
-        return (val or "").strip().lower().replace("ı", "i").replace("İ", "i").replace("ğ", "g").replace("ş", "s").replace("ç", "c").replace("ö", "o").replace("ü", "u")
+        s = (val or "").strip().replace("İ", "i").replace("I", "i").replace("ı", "i").lower()
+        return s.replace("ğ", "g").replace("ş", "s").replace("ç", "c").replace("ö", "o").replace("ü", "u")
     sw_norm = _fold(sw_f)
     for field in ("name", "shortname", "city"):
         cand = _fold(str(fac.get(field) or ""))

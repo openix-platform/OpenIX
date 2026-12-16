@@ -1522,7 +1522,7 @@ def _poll_mikrotik_bgp_sessions_sync(sw: dict[str, Any]) -> Optional[dict[str, A
                 "remote_as": rem_as,
                 "local_address": (kv.get("local.address") or "").split("%")[0].split("/")[0],
                 "uptime": kv.get("uptime") or "—",
-                "prefix_count": _safe_int(kv.get("prefix-count") or kv.get("remote.messages")),
+                "prefix_count": _safe_int(kv.get("prefix-count")),
                 "state": state_raw,
             })
 
@@ -1585,8 +1585,8 @@ def _poll_mikrotik_bgp_routes_sync(sw: dict[str, Any], asn: int) -> Optional[lis
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     try:
         ssh.connect(host, port=port, username=username, password=password, timeout=6, banner_timeout=6, auth_timeout=6)
-        # Strict numeric ASN injection-safe query
-        cmd = f'/routing route print detail without-paging where bgp and bgp-as-path~"{int(asn)}"'
+        # Strict numeric ASN injection-safe query (RouterOS v7 uses bgp.as-path)
+        cmd = f'/routing route print detail without-paging where bgp and bgp.as-path~"{int(asn)}"'
         _, out_rt, _ = ssh.exec_command(cmd, timeout=10)
         raw = out_rt.read().decode("utf-8", "replace")
 
@@ -2097,7 +2097,7 @@ async def _fetch_ripestat_prefix_lg(
                             "collector": f"{rrc_name} ({loc})" if loc else rrc_name,
                             "next_hop": str(peer.get("next_hop") or ""),
                             "as_path": as_path,
-                            "communities_raw": str(peer.get("community") or ""),
+                            "communities_raw": peer.get("community") or [],
                             "age": _format_uptime_from_date(str(peer.get("last_updated") or "")),
                         })
                         if len(raw_rows) >= 32:

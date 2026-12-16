@@ -291,12 +291,11 @@ export default function StatisticsPage({ publicStandalone }) {
 
   const isStandalone = publicStandalone !== undefined ? Boolean(publicStandalone) : !outletCtx;
   const me = outletCtx?.me || null;
+  const isPublicGuest = isStandalone || Boolean(outletCtx?.isPublicShell) || !me;
   const isAdmin = me?.role === "admin" || me?.role === "staff";
 
   const level = normalizeLevel(rawLevel);
-  const baseStatsPath = location.pathname.startsWith("/portal/statistics")
-    ? "/portal/statistics"
-    : "/statistics";
+  const baseStatsPath = "/statistics";
 
   const [meta, setMeta] = useState(null);
   const [metaLoading, setMetaLoading] = useState(true);
@@ -846,14 +845,16 @@ export default function StatisticsPage({ publicStandalone }) {
                         <ShieldCheck className="h-3 w-3" /> MANRS
                       </span>
                     )}
-                    {!isStandalone && (
-                      <Link
-                        to={`/members/${encodeURIComponent(memberSlug(selectedTarget))}`}
-                        className="ml-auto font-sans font-semibold text-sky-700 hover:underline"
-                      >
-                        View Member Profile →
-                      </Link>
-                    )}
+                    <Link
+                      to={
+                        isPublicGuest
+                          ? `/customer/detail/${encodeURIComponent(memberSlug(selectedTarget))}`
+                          : `/members/${encodeURIComponent(memberSlug(selectedTarget))}`
+                      }
+                      className="ml-auto font-sans font-semibold text-sky-700 hover:underline"
+                    >
+                      View Member Profile →
+                    </Link>
                   </>
                 )}
               </div>

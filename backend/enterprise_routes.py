@@ -277,6 +277,8 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
             bio = body.profile_bio.strip()[:2000] if body.profile_bio is not None else (row["profile_bio"] or "")
             tagline = body.profile_tagline.strip()[:200] if body.profile_tagline is not None else (row["profile_tagline"] or "")
             website = body.profile_website.strip()[:240] if body.profile_website is not None else (row["profile_website"] or "")
+            if website and not re.match(r"^https?://", website, re.IGNORECASE):
+                raise HTTPException(400, "Website URL must start with http:// or https://.")
             location = body.profile_location.strip()[:120] if body.profile_location is not None else (row["profile_location"] or "")
             vis_json = (
                 json.dumps({**DEFAULT_PROFILE_VISIBILITY, **body.profile_visibility})
@@ -759,10 +761,20 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
         is_active: bool = True
 
     @r.get("/announcements")
-    def list_announcements(page: str = "", include_inactive: bool = False):
+    def list_announcements(request: Request, page: str = "", include_inactive: bool = False):
+        is_admin_req = False
+        if include_inactive:
+            auth_h = request.headers.get("authorization", "")
+            if auth_h.lower().startswith("bearer "):
+                try:
+                    payload = require_admin(authorization=auth_h)
+                    if payload and payload.get("role") in ("admin", "superadmin", "staff"):
+                        is_admin_req = True
+                except Exception:
+                    is_admin_req = False
         conn = get_conn()
         try:
-            sql = "SELECT * FROM announcements ORDER BY id DESC" if include_inactive else "SELECT * FROM announcements WHERE is_active=1 ORDER BY id DESC"
+            sql = "SELECT * FROM announcements ORDER BY id DESC" if (include_inactive and is_admin_req) else "SELECT * FROM announcements WHERE is_active=1 ORDER BY id DESC"
             rows = [dict(x) for x in conn.execute(sql).fetchall()]
             out = []
             for row in rows:
@@ -772,6 +784,8 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
                     pages = ["all"]
                 row["target_pages"] = pages
                 row["is_active"] = bool(row["is_active"])
+                if not is_admin_req:
+                    row.pop("created_by", None)
                 if page and "all" not in pages and page not in pages:
                     continue
                 out.append(row)
@@ -866,11 +880,20 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
             conn.commit()
             emit_notification(
                 conn,
-                "peering",
+                "ticket",
                 "info",
-                f"New Ticket #{tid}: {body.subject.strip()}",
-                f"Opened by {u['full_name']} ({u['email']}){' · AS' + str(body.asn) if body.asn else ''} [{body.category}]",
-                {"ticket_id": tid, "asn": body.asn},
+                f"New Support Ticket #{tid}: {body.subject.strip()}",
+                (
+                    f"1. Ticket Details:\n"
+                    f"- Ticket ID: #{tid}\n"
+                    f"- Submitted By: {u['full_name']} ({u['email']})\n"
+                    f"- ASN: {'AS' + str(body.asn) if body.asn else 'General'}\n"
+                    f"- Category: {body.category}\n"
+                    f"- Priority: {body.priority.upper()}\n\n"
+                    f"2. Message:\n{body.message.strip()[:800]}"
+                ),
+                {"ticket_id": tid, "asn": body.asn, "target_url": "/tickets"},
+                extra_recipients=[u["email"]] if "@" in (u["email"] or "") else None,
             )
             return {"ok": True, "id": tid}
         finally:
@@ -977,11 +1000,33 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
             if is_operator:
                 emit_notification(
                     conn,
-                    "peering",
+                    "ticket",
                     "info",
                     f"Ticket #{ticket_id} Reply: {t['subject']}",
-                    f"NOC operator {u['full_name']} replied to Ticket #{ticket_id}.",
-                    {"ticket_id": ticket_id, "user_id": t["user_id"]},
+                    (
+                        f"1. Operator Reply:\n"
+                        f"- Ticket ID: #{ticket_id}\n"
+                        f"- Operator: {u['full_name']}\n"
+                        f"- Status: {new_status.upper()}\n\n"
+                        f"2. Message:\n{body.body.strip()[:1200]}"
+                    ),
+                    {"ticket_id": ticket_id, "user_id": t["user_id"], "target_url": "/tickets"},
+                    extra_recipients=[t["user_email"]] if "@" in (t["user_email"] or "") else None,
+                )
+            else:
+                emit_notification(
+                    conn,
+                    "ticket",
+                    "info",
+                    f"Customer Reply on Ticket #{ticket_id}: {t['subject']}",
+                    (
+                        f"1. Participant Reply:\n"
+                        f"- Ticket ID: #{ticket_id}\n"
+                        f"- Sender: {u['full_name']} ({t['user_email']})\n"
+                        f"- ASN: {'AS' + str(t['asn']) if t['asn'] else 'General'}\n\n"
+                        f"2. Message:\n{body.body.strip()[:1200]}"
+                    ),
+                    {"ticket_id": ticket_id, "user_id": t["user_id"], "target_url": "/tickets"},
                 )
             return {"ok": True, "id": cur.lastrowid, "created_at": now, "status": new_status}
         finally:
@@ -1009,6 +1054,22 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
                 ticket_id,
                 f"Ticket #{ticket_id} ({t['subject']}) status changed: {old_status} -> {body.status}",
                 _client_ip(request),
+            )
+            emit_notification(
+                conn,
+                "ticket",
+                "info",
+                f"Ticket #{ticket_id} Status Updated: {body.status.upper()}",
+                (
+                    f"1. Ticket Status Change:\n"
+                    f"- Ticket ID: #{ticket_id}\n"
+                    f"- Subject: {t['subject']}\n"
+                    f"- Previous Status: {old_status.upper()}\n"
+                    f"- New Status: {body.status.upper()}\n"
+                    f"- Updated By: {user.get('email', 'NOC')}"
+                ),
+                {"ticket_id": ticket_id, "status": body.status, "target_url": "/tickets"},
+                extra_recipients=[t["user_email"]] if "@" in (t["user_email"] or "") else None,
             )
             return {"ok": True}
         finally:
@@ -1151,8 +1212,8 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
             s = get_settings_dict(conn)
             subj, txt, html = render_email_template(
                 s,
-                "peering",
-                {"title": body.subject, "message": body.body, "name": "Member", "severity": "INFO"},
+                "announcement",
+                {"title": body.subject, "message": body.body, "name": "Member", "severity": "ANNOUNCEMENT"},
             )
             # Override subject directly with admin's composed subject
             return {"subject": body.subject, "html": html, "text": body.body}
@@ -1182,12 +1243,12 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
             if not recipients:
                 raise HTTPException(400, "No eligible recipients found.")
 
-            _, _, html = render_email_template(s, "peering", {"title": body.subject, "message": body.body})
+            _, _, html = render_email_template(s, "announcement", {"title": body.subject, "message": body.body, "severity": "ANNOUNCEMENT"})
             sent = 0
             failed = 0
             for rcpt in sorted(set(recipients)):
                 try:
-                    send_mail_with_settings(s, rcpt, body.subject, body.body, html)
+                    send_mail_with_settings(s, rcpt, body.subject, body.body, html, category="announcement")
                     sent += 1
                 except Exception:
                     failed += 1
@@ -1265,8 +1326,21 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
         preset = AI_PROVIDER_DEFAULTS.get(provider, AI_PROVIDER_DEFAULTS["groq"])
         fallback = list(preset["models"])
         models_url = preset["models_url"]
+        used_stored_key = not (body.api_key or "").strip() or (body.api_key or "").strip() == "••••••••"
         if body.api_url and provider == body.provider and "/chat/completions" in body.api_url:
-            models_url = body.api_url.replace("/chat/completions", "/models")
+            cand_url = body.api_url.strip().replace("/chat/completions", "/models")
+            stored_url = (s.get("ai_api_url") or "").strip().replace("/chat/completions", "/models")
+            allowed_hosts = {
+                "api.groq.com", "generativelanguage.googleapis.com", "api.deepseek.com",
+                "api.openai.com", "integrate.api.nvidia.com", "ollama.com", "localhost", "127.0.0.1",
+            }
+            try:
+                import urllib.parse as _up
+                cand_host = (_up.urlparse(cand_url).hostname or "").lower()
+            except Exception:
+                cand_host = ""
+            if not used_stored_key or cand_url == stored_url or cand_host in allowed_hosts:
+                models_url = cand_url
 
         if not api_key and provider != "ollama_local":
             return {"source": "preset", "provider": provider, "models": fallback}
@@ -1746,7 +1820,7 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
             perms = json.dumps(body.permissions) if body.permissions is not None else row["permissions_json"]
             if body.reset_2fa:
                 conn.execute(
-                    "UPDATE users SET full_name=?, role=?, permissions_json=?, totp_enabled=0, totp_secret='' WHERE id=?",
+                    "UPDATE users SET full_name=?, role=?, permissions_json=?, totp_enabled=0, totp_secret='', email_2fa_enabled=0 WHERE id=?",
                     (full_name, role, perms, uid),
                 )
             else:
@@ -1938,7 +2012,9 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
     def list_vlans(user=Depends(require_user)):
         conn = get_conn()
         try:
-            rows = [dict(x) for x in conn.execute("SELECT * FROM vlans ORDER BY vlan_tag ASC, id ASC").fetchall()]
+            is_priv = user.get("role") in ("admin", "superadmin", "staff")
+            sql = "SELECT * FROM vlans ORDER BY vlan_tag ASC, id ASC" if is_priv else "SELECT * FROM vlans WHERE COALESCE(is_private,0)=0 ORDER BY vlan_tag ASC, id ASC"
+            rows = [dict(x) for x in conn.execute(sql).fetchall()]
             for v in rows:
                 v["is_private"] = bool(v.get("is_private"))
             return {"items": rows}

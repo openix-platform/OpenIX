@@ -104,6 +104,18 @@ SECRET_SETTING_KEYS = {
     "peeringdb_client_secret",
     "notify_webhook_url",
     "ai_api_key",
+    "ai_mcp_token",
+    "seo_indexnow_key",
+}
+PRIVATE_ADMIN_SETTING_KEYS = SECRET_SETTING_KEYS | {
+    "smtp_host",
+    "smtp_port",
+    "smtp_user",
+    "ses_smtp_user",
+    "mailtransit_api_url",
+    "notify_email_to",
+    "ai_api_url",
+    "ai_system_prompt",
 }
 _OAUTH_STATES: dict[str, float] = {}
 
@@ -116,6 +128,36 @@ def _mask_settings(s: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _public_settings(s: dict[str, Any]) -> dict[str, Any]:
+    out = {}
+    for k, v in s.items():
+        if k in PRIVATE_ADMIN_SETTING_KEYS:
+            continue
+        out[k] = v
+    return out
+
+
+def _load_or_create_jwt_secret() -> str:
+    env_sec = os.environ.get("OPENIX_JWT_SECRET", "").strip()
+    if env_sec:
+        return env_sec
+    sec_file = DATA_DIR / ".jwt_secret"
+    try:
+        if sec_file.exists():
+            saved = sec_file.read_text(encoding="utf-8").strip()
+            if len(saved) >= 32:
+                return saved
+        generated = secrets.token_urlsafe(48)
+        sec_file.write_text(generated, encoding="utf-8")
+        try:
+            os.chmod(sec_file, 0o600)
+        except Exception:
+            pass
+        return generated
+    except Exception:
+        return secrets.token_urlsafe(48)
+
+
 def _req_ip(request: Optional[Request]) -> str:
     if not request:
         return ""
@@ -124,7 +166,7 @@ def _req_ip(request: Optional[Request]) -> str:
         return xff.split(",")[0].strip()
     return request.client.host if request.client else ""
 
-JWT_SECRET = os.environ.get("OPENIX_JWT_SECRET", "openix-dev-secret-change-in-production")
+JWT_SECRET = _load_or_create_jwt_secret()
 FRONTEND_DIST = Path(os.environ.get("OPENIX_FRONTEND_DIST", str(Path(__file__).resolve().parent.parent / "frontend" / "dist")))
 
 app = FastAPI(
@@ -687,15 +729,33 @@ class SettingsUpdateIn(BaseModel):
     logo_light_url: Optional[str] = None
     logo_dark_url: Optional[str] = None
     favicon_url: Optional[str] = None
-    # Customizable Email Templates
+    # Customizable Email Templates (All 13 Communication Channels)
     tpl_welcome_subject: Optional[str] = None
     tpl_welcome_body: Optional[str] = None
     tpl_reset_subject: Optional[str] = None
     tpl_reset_body: Optional[str] = None
+    tpl_twofa_subject: Optional[str] = None
+    tpl_twofa_body: Optional[str] = None
     tpl_uptime_subject: Optional[str] = None
     tpl_uptime_body: Optional[str] = None
     tpl_peering_subject: Optional[str] = None
     tpl_peering_body: Optional[str] = None
+    tpl_ticket_subject: Optional[str] = None
+    tpl_ticket_body: Optional[str] = None
+    tpl_invoice_subject: Optional[str] = None
+    tpl_invoice_body: Optional[str] = None
+    tpl_payment_subject: Optional[str] = None
+    tpl_payment_body: Optional[str] = None
+    tpl_dunning_subject: Optional[str] = None
+    tpl_dunning_body: Optional[str] = None
+    tpl_contract_subject: Optional[str] = None
+    tpl_contract_body: Optional[str] = None
+    tpl_provisioning_subject: Optional[str] = None
+    tpl_provisioning_body: Optional[str] = None
+    tpl_security_subject: Optional[str] = None
+    tpl_security_body: Optional[str] = None
+    tpl_announcement_subject: Optional[str] = None
+    tpl_announcement_body: Optional[str] = None
     # Mail / SMTP integrations
     mail_provider: Optional[str] = None  # none | mailtransit_api | mailtransit_smtp | smtp | google_smtp | amazon_ses
     mail_from_name: Optional[str] = None
@@ -981,7 +1041,13 @@ def reset_password(body: ResetPasswordIn):
 
 
 @app.get("/api/v1/settings/mail/preview")
-def preview_mail_template(template: str = Query("welcome", pattern="^(welcome|reset|uptime|peering)$"), admin=Depends(require_admin)):
+def preview_mail_template(
+    template: str = Query(
+        "welcome",
+        pattern="^(welcome|reset|twofa|peering|ticket|invoice|payment|dunning|contract|provisioning|uptime|security|announcement)$",
+    ),
+    admin=Depends(require_admin),
+):
     conn = get_conn()
     try:
         s = get_settings_dict(conn)
@@ -992,8 +1058,8 @@ def preview_mail_template(template: str = Query("welcome", pattern="^(welcome|re
                 "name": "NOC Engineer",
                 "email": "engineer@example.net",
                 "code": "482910",
-                "title": "Core Switch Status Update",
-                "message": "Switch status notification preview using your active email template theme.",
+                "title": "Sample Notification Preview",
+                "message": "1. Service Summary:\n- Exchange: " + (s.get("ixp_name") or "OpenIX") + "\n- Reference: IX-PREVIEW-001\n- Status: Active & Verified\n\nThis is a live preview of your branded email template across desktop and mobile mail clients.",
                 "severity": "INFO",
             },
         )
@@ -1061,8 +1127,18 @@ def login(body: LoginIn, request: Request):
                 conn.execute("INSERT INTO email_2fa_codes (user_id, code_hash, expires_at, used) VALUES (?, ?, ?, 0)", (user["id"], chash, exp))
                 conn.commit()
                 try:
-                    subj, txt, htm = render_email_template(s, "security", {"title": "Email Login 2FA Verification Code", "message": f"Your 6-digit login verification code is: {code6}\n\nValid for 10 minutes.", "severity": "2FA", "code": code6})
-                    send_mail_with_settings(s, to_email=user["email"], subject=subj, body_text=txt, body_html=htm, include_unsubscribe=False)
+                    subj, txt, htm = render_email_template(
+                        s,
+                        "twofa",
+                        {
+                            "name": user["full_name"] or user["email"],
+                            "title": "Email Login 2FA Verification Code",
+                            "message": f"Your 6-digit login verification code is: {code6}\n\nValid for 10 minutes.",
+                            "severity": "2FA",
+                            "code": code6,
+                        },
+                    )
+                    send_mail_with_settings(s, to_email=user["email"], subject=subj, body_text=txt, body_html=htm, include_unsubscribe=False, category="twofa")
                 except Exception:
                     pass
                 return {"requires_2fa": True, "twofa_method": "email", "message": f"A 6-digit login code was sent to {user['email']}."}
@@ -1342,7 +1418,7 @@ def get_settings():
         s["setup_completed"] = bool(s.get("setup_completed")) and u_cnt > 0
         s.setdefault("theme_layout", "mega-menu")
         s.setdefault("color_mode", "light")
-        return _mask_settings(s)
+        return _public_settings(s)
     finally:
         conn.close()
 
@@ -3331,6 +3407,8 @@ async def update_switch(sw_id: int, body: SwitchCreateIn, request: Request, admi
             f"Updated switch #{sw_id} '{body.name}' ({body.mgmt_ip})",
             _req_ip(request),
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(400, f"Could not update switch: {e}")
     finally:
@@ -3500,7 +3578,7 @@ def list_route_servers(user=Depends(require_user)):
 @app.get("/api/v1/route-servers/export-config")
 def export_route_server_config(
     vendor: str = Query("bird2", pattern="^(bird2|mikrotik|frr)$"),
-    user=Depends(require_user),
+    admin=Depends(require_admin),
 ):
     conn = get_conn()
     try:
@@ -3927,6 +4005,26 @@ def update_peering_request_status(req_id: int, body: PeeringRequestStatusIn, use
                 raise HTTPException(403, "You do not have permission to update this peering request status.")
         conn.execute("UPDATE peering_requests SET status=? WHERE id=?", (body.status, req_id))
         conn.commit()
+        try:
+            recip = (row["contact_email"] or "").strip()
+            emit_notification(
+                conn,
+                "peering",
+                "success" if body.status == "accepted" else "info",
+                f"Peering Request #{req_id} {body.status.upper()}: AS{row['requester_asn']} ↔ AS{row['target_asn']}",
+                (
+                    f"1. Peering Update:\n"
+                    f"- Request ID: #{req_id}\n"
+                    f"- Requester: {row['requester_name']} (AS{row['requester_asn']})\n"
+                    f"- Target: {row['target_name']} (AS{row['target_asn']})\n"
+                    f"- New Status: {body.status.upper()}\n"
+                    f"- Updated By: {user.get('email') or 'Exchange Member'}\n"
+                ),
+                {"request_id": req_id, "status": body.status},
+                extra_recipients=[recip] if "@" in recip else None,
+            )
+        except Exception:
+            pass
         return {"ok": True, "id": req_id, "status": body.status}
     finally:
         conn.close()
@@ -4160,8 +4258,10 @@ async def ws_live_traffic(ws: WebSocket):
     try:
         while True:
             conn = get_conn()
-            tr = _query_real_traffic(conn, "aggregate", 0, "24h")
-            conn.close()
+            try:
+                tr = _query_real_traffic(conn, "aggregate", 0, "24h")
+            finally:
+                conn.close()
             await ws.send_json({
                 "has_real_data": tr["has_real_data"],
                 "in_bps": tr["current_in_bps"],
@@ -4224,11 +4324,18 @@ if FRONTEND_DIST.exists() and (FRONTEND_DIST / "index.html").exists():
             },
         )
 
+    _FRONTEND_DIST_RESOLVED = FRONTEND_DIST.resolve()
+
     @app.api_route("/{full_path:path}", methods=["GET", "HEAD"])
     def serve_spa(request: Request, full_path: str):
         if full_path.startswith("api/") or full_path.startswith(".well-known/"):
             raise HTTPException(404, "Resource not found")
-        candidate = FRONTEND_DIST / full_path
-        if full_path and candidate.is_file():
-            return FileResponse(str(candidate))
+        clean_rel = full_path.lstrip("/")
+        if clean_rel:
+            try:
+                candidate = (_FRONTEND_DIST_RESOLVED / clean_rel).resolve()
+                if candidate.is_relative_to(_FRONTEND_DIST_RESOLVED) and candidate.is_file():
+                    return FileResponse(str(candidate))
+            except Exception:
+                pass
         return _render_spa_html(request, full_path)

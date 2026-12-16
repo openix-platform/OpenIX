@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from database import DATA_DIR, get_conn, get_settings_dict, record_audit, set_setting
+from notifier import emit_notification
 
 CONTRACT_VARIABLES = [
     {"key": "{ixp_name}", "label": "Exchange Name"},
@@ -954,6 +955,25 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
             )
             record_audit(conn, user.get("email", ""), user.get("role", "member"), "contract.submit", "contract", str(cur.lastrowid), f"Uploaded signed Interconnection Agreement for AS{asn}")
             conn.commit()
+            try:
+                emit_notification(
+                    conn,
+                    "contract",
+                    "info",
+                    f"Signed Interconnection Agreement Received (AS{asn})",
+                    (
+                        f"1. Agreement Submission:\n"
+                        f"- Submission ID: #{cur.lastrowid}\n"
+                        f"- ASN: AS{asn}\n"
+                        f"- Organization: {urow.get('company_name') or urow.get('full_name') or urow['email']}\n"
+                        f"- Status: PENDING REVIEW\n\n"
+                        f"Our NOC / Legal team has received your signed agreement and will review it promptly."
+                    ),
+                    {"submission_id": cur.lastrowid, "asn": int(asn), "target_url": "/contracts"},
+                    extra_recipients=[urow["email"]] if "@" in (urow.get("email") or "") else None,
+                )
+            except Exception:
+                pass
             return {"ok": True, "submission_id": cur.lastrowid, "status": "pending", "filename": fname}
         finally:
             conn.close()
@@ -1058,6 +1078,27 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
                 f"{new_status.upper()} signed Interconnection Agreement for AS{row['asn']}" + (" & activated IX port" if port_activated else ""),
             )
             conn.commit()
+            try:
+                urow = conn.execute("SELECT email, full_name FROM users WHERE id=?", (row["user_id"],)).fetchone()
+                u_email = urow["email"] if urow else ""
+                emit_notification(
+                    conn,
+                    "contract",
+                    "success" if new_status == "approved" else "warning",
+                    f"Interconnection Agreement {new_status.upper()} (AS{row['asn']})",
+                    (
+                        f"1. Agreement Review Decision:\n"
+                        f"- Submission ID: #{sub_id}\n"
+                        f"- ASN: AS{row['asn']}\n"
+                        f"- Decision: {new_status.upper()}\n"
+                        f"- IX Port Activated: {'Yes' if port_activated else 'Pending / Unchanged'}\n"
+                        + (f"- Reviewer Note: {body.note.strip()}\n" if body.note.strip() else "")
+                    ),
+                    {"submission_id": sub_id, "asn": int(row["asn"]), "status": new_status, "target_url": "/contracts"},
+                    extra_recipients=[u_email] if "@" in (u_email or "") else None,
+                )
+            except Exception:
+                pass
             return {"ok": True, "status": new_status, "port_activated": port_activated}
         finally:
             conn.close()

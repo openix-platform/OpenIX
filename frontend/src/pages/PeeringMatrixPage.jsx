@@ -559,7 +559,7 @@ export default function PeeringMatrixPage() {
                       title={`${m.shortname} (${m.peering_policy || "Open"})${m.router_vendor ? ` · ${m.router_vendor}` : ""}`}
                     >
                       <Link
-                        to={memberDetailHref(m.id)}
+                        to={memberDetailHref(m)}
                         data-no-translate="1"
                         className="hover:text-sky-700 hover:underline"
                       >

@@ -1000,7 +1000,7 @@ function EmbeddedCheckoutModal({
                 <div className="text-lg font-extrabold font-mono text-slate-900">{balanceStr}</div>
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-slate-200 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-3 pt-3 border-t border-slate-200 text-xs">
               <div>
                 <span className="text-slate-500 block text-[10px]">Subtotal</span>
                 <span className="font-mono font-semibold text-slate-800">{subtotalStr}</span>
@@ -1238,7 +1238,7 @@ function EmbeddedCheckoutModal({
                         <iframe
                           title="PayTR Official Direct Payment iFrame"
                           src={cfg.iframe_src}
-                          className="w-full min-h-[420px] rounded-lg border border-slate-200 bg-white"
+                          className="logo-preview-light w-full min-h-[420px] rounded-lg border border-slate-200 bg-white"
                           frameBorder="0"
                           scrolling="yes"
                         />

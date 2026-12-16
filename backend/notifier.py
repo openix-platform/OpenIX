@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Real Multi-Provider Mail Dispatcher (MailTransit API, MailTransit SMTP, Normal SMTP, Google SMTP, Amazon SES)
-and Uptime / Peering Notification Engine for OpenIX."""
+and Universal Branded HTML Email Template + Notification Engine for OpenIX.
+
+Guarantee: 100% of outbound emails dispatched through `send_mail_with_settings()` or `emit_notification()`
+automatically receive a clean, spam-safe, theme-aware, table-based executive HTML template with Exchange
+logo, structured sections/cards, CTA button, corporate footer, and `text/plain` multipart/alternative.
+"""
+from __future__ import annotations
+
 import datetime
 import html as html_lib
 import json
+import re
 import smtplib
 import ssl
 from email.mime.multipart import MIMEMultipart
@@ -17,39 +25,374 @@ import httpx
 from database import get_settings_dict
 
 MAIL_THEME_PALETTES = {
-    "sidebar-classic": {"bg": "#0f172a", "accent": "#0284c7", "name": "Corporate Slate & Sky"},
-    "header-topbar": {"bg": "#091311", "accent": "#059669", "name": "Modern Carbon & Emerald"},
-    "mega-menu": {"bg": "#0d1028", "accent": "#4f46e5", "name": "Enterprise Navy & Indigo"},
-    "compact-rail": {"bg": "#141414", "accent": "#d97706", "name": "Engineering Graphite & Amber"},
+    "sidebar-classic": {"bg": "#0f172a", "accent": "#0284c7", "soft": "#f0f9ff", "name": "Corporate Slate & Sky"},
+    "header-topbar": {"bg": "#091311", "accent": "#059669", "soft": "#ecfdf5", "name": "Modern Carbon & Emerald"},
+    "mega-menu": {"bg": "#0b1322", "accent": "#047857", "soft": "#ecfdf5", "name": "Enterprise Navy & Emerald"},
+    "compact-rail": {"bg": "#141414", "accent": "#d97706", "soft": "#fffbeb", "name": "Engineering Graphite & Amber"},
+}
+
+CATEGORY_BADGES = {
+    "welcome": ("ONBOARDING", "#059669"),
+    "reset": ("PASSWORD RESET", "#0284c7"),
+    "twofa": ("2FA VERIFICATION", "#4f46e5"),
+    "peering": ("PEERING", "#047857"),
+    "ticket": ("SUPPORT TICKET", "#0284c7"),
+    "invoice": ("INVOICE & BILLING", "#0f766e"),
+    "payment": ("PAYMENT RECEIPT", "#059669"),
+    "dunning": ("BILLING NOTICE", "#d97706"),
+    "contract": ("INTERCONNECTION AGREEMENT", "#1d4ed8"),
+    "provisioning": ("PORT PROVISIONING", "#047857"),
+    "uptime": ("INFRASTRUCTURE ALERT", "#dc2626"),
+    "security": ("SECURITY NOTICE", "#b91c1c"),
+    "announcement": ("EXCHANGE ANNOUNCEMENT", "#047857"),
 }
 
 DEFAULT_MAIL_TEMPLATES = {
     "welcome": {
-        "subject": "[{ixp}] Welcome to {ixp} Peering Portal",
-        "body": "Hello {name},\n\nYour account ({email}) has been created on the {ixp} Exchange Portal.\nYou can now sign in to manage peering details and monitor exchange status.",
+        "subject": "[{ixp}] Welcome to {ixp} Member Portal",
+        "body": (
+            "Hello {name},\n\n"
+            "Your account ({email}) is now active on the {ixp} Interconnection Portal.\n\n"
+            "1. Next Steps:\n"
+            "- Sign in to review your ASN profile, peering ports, and Route Server sessions.\n"
+            "- Configure bilateral peering requests and monitor real-time traffic graphs.\n\n"
+            "If you need assistance, reply to our 24/7 NOC desk."
+        ),
     },
     "reset": {
         "subject": "[{ixp}] Password Reset Verification Code",
-        "body": "Hello {name},\n\nUse the 6-digit verification code below to reset your password (valid for 15 minutes):\n\nVerification Code: {code}\n\nIf you did not request this, please ignore this email.",
+        "body": (
+            "Hello {name},\n\n"
+            "Use the 6-digit verification code below to reset your password (valid for 15 minutes):\n\n"
+            "Verification Code: {code}\n\n"
+            "If you did not request a password reset, you can safely ignore this message."
+        ),
     },
-    "uptime": {
-        "subject": "[{ixp}] [{severity}] {title}",
-        "body": "{title}\n\n{message}\n\nTimestamp (UTC): {timestamp}",
+    "twofa": {
+        "subject": "[{ixp}] Login Verification Code (2FA)",
+        "body": (
+            "Hello {name},\n\n"
+            "Enter the 6-digit security code below to complete your sign-in (valid for 10 minutes):\n\n"
+            "Verification Code: {code}\n\n"
+            "Never share this code with anyone. If you did not attempt to sign in, rotate your password immediately."
+        ),
     },
     "peering": {
         "subject": "[{ixp}] Peering Notification: {title}",
+        "body": "{title}\n\n{message}\n\nTimestamp (UTC): {timestamp}",
+    },
+    "ticket": {
+        "subject": "[{ixp}] Ticket Update: {title}",
+        "body": (
+            "Hello {name},\n\n"
+            "{title}\n\n"
+            "{message}\n\n"
+            "You can reply directly from the Member Portal Tickets section.\n"
+            "Timestamp (UTC): {timestamp}"
+        ),
+    },
+    "invoice": {
+        "subject": "[{ixp}] Invoice Issued: {title}",
+        "body": (
+            "Hello {name},\n\n"
+            "{title}\n\n"
+            "{message}\n\n"
+            "View and settle your invoice securely in the Member Portal.\n"
+            "Timestamp (UTC): {timestamp}"
+        ),
+    },
+    "payment": {
+        "subject": "[{ixp}] Payment Confirmed: {title}",
+        "body": (
+            "Hello {name},\n\n"
+            "{title}\n\n"
+            "{message}\n\n"
+            "Your payment receipt is available in the Member Portal.\n"
+            "Timestamp (UTC): {timestamp}"
+        ),
+    },
+    "dunning": {
+        "subject": "[{ixp}] Billing & Service Lifecycle Notice: {title}",
+        "body": (
+            "Hello {name},\n\n"
+            "{title}\n\n"
+            "{message}\n\n"
+            "Please review your billing status in the Member Portal or contact our NOC/Billing desk.\n"
+            "Timestamp (UTC): {timestamp}"
+        ),
+    },
+    "contract": {
+        "subject": "[{ixp}] Interconnection Agreement: {title}",
+        "body": (
+            "Hello {name},\n\n"
+            "{title}\n\n"
+            "{message}\n\n"
+            "Review or download your signed Interconnection Agreement inside the Member Portal.\n"
+            "Timestamp (UTC): {timestamp}"
+        ),
+    },
+    "provisioning": {
+        "subject": "[{ixp}] IX Port & Connection Provisioned: {title}",
+        "body": (
+            "Hello {name},\n\n"
+            "{title}\n\n"
+            "{message}\n\n"
+            "Verify your VLAN, Route Server peering IPs, and link diagnostics in the Member Portal.\n"
+            "Timestamp (UTC): {timestamp}"
+        ),
+    },
+    "uptime": {
+        "subject": "[{ixp}] [{severity}] {title}",
         "body": "{title}\n\n{message}\n\nTimestamp (UTC): {timestamp}",
     },
     "security": {
         "subject": "[{ixp}] Security Notice: {title}",
         "body": "{title}\n\n{message}\n\nTimestamp (UTC): {timestamp}",
     },
+    "announcement": {
+        "subject": "[{ixp}] {title}",
+        "body": "{message}",
+    },
 }
+
+_URL_RE = re.compile(r"(https?://[^\s<>\"')]+)")
+_OTP_LINE_RE = re.compile(r"(?i)^(?:verification\s*code|doğrulama\s*kodu|security\s*code|otp\s*code)\s*:\s*([A-Z0-9\-]{4,12})$")
+_SECTION_HEADING_RE = re.compile(r"^\d+\.\s+.{3,120}:?$")
+
+
+def _linkify_escaped(escaped_text: str, accent: str) -> str:
+    return _URL_RE.sub(
+        lambda m: f"<a href='{m.group(1)}' style='color:{accent};text-decoration:underline;word-break:break-all'>{m.group(1)}</a>",
+        escaped_text,
+    )
+
+
+def _infer_category(subject: str, body_text: str, explicit_category: str = "") -> str:
+    if explicit_category and explicit_category in CATEGORY_BADGES:
+        return explicit_category
+    blob = f"{subject} {body_text[:240]}".lower()
+    if any(k in blob for k in ("verification code", "2fa", "two-factor", "otp", "doğrulama kodu")):
+        return "reset" if "reset" in blob or "password" in blob else "twofa"
+    if any(k in blob for k in ("agreement", "contract", "sözleşme", "interconnection agreement")):
+        return "contract"
+    if any(k in blob for k in ("invoice", "fatura", "payment due")):
+        return "invoice"
+    if any(k in blob for k in ("payment confirmed", "receipt", "paid", "ödeme")):
+        return "payment"
+    if any(k in blob for k in ("overdue", "suspend", "dunning", "askı", "vade")):
+        return "dunning"
+    if any(k in blob for k in ("ticket", "destek", "noc reply")):
+        return "ticket"
+    if any(k in blob for k in ("provision", "vlan", "port active", "cross-connect", "loa", "complimentary package")):
+        return "provisioning"
+    if any(k in blob for k in ("peering", "bgp", "route server")):
+        return "peering"
+    if any(k in blob for k in ("security", "locked", "captcha", "revoked", "güvenlik")):
+        return "security"
+    if any(k in blob for k in ("welcome", "hoş geldiniz", "account created")):
+        return "welcome"
+    return "announcement"
+
+
+def _format_rich_text_to_html(body_text: str, pal: dict[str, str]) -> str:
+    """Convert structured plain-text email content into crisp executive HTML blocks, cards, and KV tables."""
+    lines = (body_text or "").replace("\r\n", "\n").split("\n")
+    out: list[str] = []
+    bullet_buf: list[str] = []
+    para_buf: list[str] = []
+
+    def _flush_para() -> None:
+        if not para_buf:
+            return
+        joined = "<br/>".join(_linkify_escaped(html_lib.escape(x), pal["accent"]) for x in para_buf)
+        out.append(f"<p style='margin:0 0 14px 0;color:#1e293b;font-size:14px;line-height:1.68'>{joined}</p>")
+        para_buf.clear()
+
+    def _flush_bullets() -> None:
+        if not bullet_buf:
+            return
+        rows = []
+        for idx, item in enumerate(bullet_buf):
+            border = "" if idx == len(bullet_buf) - 1 else "border-bottom:1px solid #e2e8f0;"
+            if ":" in item and len(item.split(":", 1)[0].strip()) <= 34:
+                k, v = item.split(":", 1)
+                k_esc = html_lib.escape(k.strip())
+                v_esc = _linkify_escaped(html_lib.escape(v.strip()), pal["accent"])
+                rows.append(
+                    f"<tr>"
+                    f"<td style='padding:9px 13px;{border}color:#475569;font-size:12.5px;font-weight:600;width:36%;vertical-align:top'>{k_esc}</td>"
+                    f"<td style='padding:9px 13px;{border}color:#0f172a;font-size:13px;font-weight:500;line-height:1.5;vertical-align:top'>{v_esc}</td>"
+                    f"</tr>"
+                )
+            else:
+                txt_esc = _linkify_escaped(html_lib.escape(item), pal["accent"])
+                rows.append(
+                    f"<tr>"
+                    f"<td colspan='2' style='padding:9px 13px;{border}color:#1e293b;font-size:13px;line-height:1.55'>"
+                    f"<span style='color:{pal['accent']};font-weight:700;margin-right:6px'>&bull;</span>{txt_esc}"
+                    f"</td></tr>"
+                )
+        out.append(
+            "<table role='presentation' cellpadding='0' cellspacing='0' width='100%' "
+            "style='border:1px solid #e2e8f0;border-radius:8px;border-collapse:separate;margin:8px 0 16px 0;background:#f8fafc'>"
+            + "".join(rows)
+            + "</table>"
+        )
+        bullet_buf.clear()
+
+    for raw_line in lines:
+        s = raw_line.strip()
+        if not s:
+            _flush_bullets()
+            _flush_para()
+            continue
+        if s in ("---", "___", "***"):
+            _flush_bullets()
+            _flush_para()
+            out.append("<hr style='border:none;border-top:1px solid #e2e8f0;margin:18px 0'/>")
+            continue
+        otp_m = _OTP_LINE_RE.match(s)
+        if otp_m:
+            _flush_bullets()
+            _flush_para()
+            code_val = html_lib.escape(otp_m.group(1).strip())
+            out.append(
+                f"<div style='margin:16px 0;padding:18px;border:1px solid #cbd5e1;border-radius:10px;background:{pal['soft']};text-align:center'>"
+                f"<div style='font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#475569;margin-bottom:6px'>VERIFICATION CODE</div>"
+                f"<div style='font-family:Consolas,Monaco,monospace;font-size:28px;font-weight:800;letter-spacing:0.22em;color:#0f172a'>{code_val}</div>"
+                f"</div>"
+            )
+            continue
+        if s.startswith(("- ", "• ", "* ")):
+            _flush_para()
+            bullet_buf.append(s[2:].strip())
+            continue
+        if _SECTION_HEADING_RE.match(s):
+            _flush_bullets()
+            _flush_para()
+            out.append(
+                f"<h3 style='margin:18px 0 8px 0;font-size:14.5px;font-weight:700;color:#0f172a;"
+                f"padding-bottom:6px;border-bottom:1px solid #e2e8f0'>{html_lib.escape(s)}</h3>"
+            )
+            continue
+        _flush_bullets()
+        para_buf.append(raw_line.rstrip())
+
+    _flush_bullets()
+    _flush_para()
+    return "".join(out)
+
+
+def build_branded_email_html(
+    settings: dict[str, Any],
+    subject: str,
+    body_text: str,
+    inner_html: str = "",
+    category: str = "",
+    cta_url: str = "",
+    cta_label: str = "",
+) -> str:
+    """Wrap any email body in the executive, logo-branded, spam-safe OpenIX HTML shell."""
+    tpl_theme = settings.get("mail_template_theme") or "follow_site"
+    if tpl_theme == "follow_site":
+        tpl_theme = settings.get("theme_layout") or "mega-menu"
+    pal = MAIL_THEME_PALETTES.get(tpl_theme, MAIL_THEME_PALETTES["mega-menu"])
+
+    ixp_short = (settings.get("ixp_shortname") or "OpenIX").strip()
+    ixp_name = (settings.get("ixp_name") or ixp_short).strip()
+    noc_email = (settings.get("noc_email") or settings.get("mail_from_email") or "").strip()
+    website = (settings.get("website") or "").strip().rstrip("/")
+
+    # Build absolute HTTPS logo URL for email header (prefers light-on-dark logo for dark header banner)
+    logo_raw = (settings.get("logo_dark_url") or settings.get("logo_light_url") or "").strip()
+    logo_abs = ""
+    if logo_raw.startswith(("http://", "https://")):
+        logo_abs = logo_raw
+    elif logo_raw.startswith("/") and website.startswith(("http://", "https://")):
+        logo_abs = f"{website}{logo_raw}"
+
+    # Only embed raster logos (PNG/JPG/WEBP) in <img> because Gmail blocks SVG images
+    logo_block = ""
+    if logo_abs and any(logo_abs.lower().split("?")[0].endswith(ext) for ext in (".png", ".jpg", ".jpeg", ".webp")):
+        logo_block = (
+            f"<img src='{html_lib.escape(logo_abs)}' alt='{html_lib.escape(ixp_short)}' "
+            f"height='32' style='height:32px;max-width:180px;width:auto;display:block;border:0'/>"
+        )
+    else:
+        logo_block = (
+            f"<span style='font-size:17px;font-weight:800;letter-spacing:-0.02em;color:#ffffff'>"
+            f"{html_lib.escape(ixp_short)}</span>"
+        )
+
+    cat_key = _infer_category(subject, body_text, category)
+    badge_label, badge_color = CATEGORY_BADGES.get(cat_key, ("NOTIFICATION", pal["accent"]))
+
+    content_html = inner_html or _format_rich_text_to_html(body_text, pal)
+
+    # Default CTA button pointing to exchange portal when website is configured
+    portal_url = (cta_url or website).strip()
+    btn_html = ""
+    if portal_url and portal_url.startswith(("http://", "https://")):
+        btn_txt = html_lib.escape(cta_label or f"Open {ixp_short} Member Portal")
+        btn_html = (
+            "<div style='margin-top:22px;padding-top:16px;border-top:1px solid #f1f5f9'>"
+            f"<a href='{html_lib.escape(portal_url)}' "
+            f"style='display:inline-block;padding:11px 22px;border-radius:7px;background:{pal['accent']};"
+            f"color:#ffffff;font-size:13px;font-weight:700;text-decoration:none;letter-spacing:0.01em'>"
+            f"{btn_txt} &rarr;</a>"
+            "</div>"
+        )
+
+    subj_clean = re.sub(r"^\[[^\]]+\]\s*", "", subject or "").strip() or subject
+    footer_parts = [html_lib.escape(ixp_name)]
+    if noc_email:
+        footer_parts.append(f"<a href='mailto:{html_lib.escape(noc_email)}' style='color:#475569;text-decoration:none'>{html_lib.escape(noc_email)}</a>")
+    if website:
+        footer_parts.append(f"<a href='{html_lib.escape(website)}' style='color:{pal['accent']};text-decoration:none'>{html_lib.escape(website.replace('https://', '').replace('http://', ''))}</a>")
+
+    year_now = datetime.datetime.now(datetime.timezone.utc).year
+    return (
+        "<!DOCTYPE html>"
+        "<html lang=\"en\">"
+        "<head>"
+        "<meta charset=\"utf-8\"/>"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>"
+        f"<title>{html_lib.escape(subject)}</title>"
+        "</head>"
+        "<body style=\"margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased\">"
+        "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" width=\"100%\" style=\"background:#f1f5f9;padding:28px 12px\">"
+        "<tr><td align=\"center\">"
+        "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" width=\"100%\" style=\"max-width:620px;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;box-shadow:0 4px 16px rgba(15,23,42,0.06)\">"
+        # Header Banner
+        f"<tr><td style=\"background:{pal['bg']};border-bottom:3px solid {pal['accent']};padding:20px 28px\">"
+        "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" width=\"100%\"><tr>"
+        f"<td style=\"vertical-align:middle\">{logo_block}</td>"
+        f"<td align=\"right\" style=\"vertical-align:middle\">"
+        f"<span style=\"display:inline-block;padding:4px 10px;border-radius:999px;background:{badge_color};color:#ffffff;font-size:10px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase\">{html_lib.escape(badge_label)}</span>"
+        "</td></tr></table>"
+        "</td></tr>"
+        # Subject Title Bar
+        "<tr><td style=\"padding:24px 28px 8px 28px\">"
+        f"<h1 style=\"margin:0;font-size:18px;line-height:1.35;font-weight:700;color:#0f172a\">{html_lib.escape(subj_clean)}</h1>"
+        "</td></tr>"
+        # Body Content
+        "<tr><td style=\"padding:10px 28px 26px 28px;color:#1e293b;font-size:14px;line-height:1.68\">"
+        f"{content_html}"
+        f"{btn_html}"
+        "</td></tr>"
+        # Corporate Footer
+        "<tr><td style=\"background:#f8fafc;border-top:1px solid #e2e8f0;padding:16px 28px;font-size:11.5px;color:#64748b;line-height:1.6\">"
+        f"<div style=\"font-weight:600;color:#334155\">{' &middot; '.join(footer_parts)}</div>"
+        f"<div style=\"margin-top:4px;color:#94a3b8;font-size:10.5px\">&copy; {year_now} {html_lib.escape(ixp_name)} &middot; Automated Exchange Notification &middot; Powered by OpenIX</div>"
+        "</td></tr>"
+        "</table>"
+        "</td></tr></table>"
+        "</body></html>"
+    )
 
 
 def _render_peering_card_html(pal: dict[str, str], safe_vars: dict[str, str], body_text: str) -> str:
     """Build a crisp structured HTML card with peering session details."""
-    title_safe = html_lib.escape(safe_vars.get("title") or "Peering Notification")
     req_asn = safe_vars.get("requester_asn") or ""
     req_name = safe_vars.get("requester_name") or ""
     tgt_asn = safe_vars.get("target_asn") or ""
@@ -86,19 +429,15 @@ def _render_peering_card_html(pal: dict[str, str], safe_vars: dict[str, str], bo
     if rows_html:
         details_table = (
             "<table role='presentation' cellpadding='0' cellspacing='0' width='100%' "
-            "style='border:1px solid #e2e8f0;border-radius:8px;border-collapse:separate;margin:14px 0;background:#f8fafc'>"
+            "style='border:1px solid #e2e8f0;border-radius:8px;border-collapse:separate;margin:10px 0 16px 0;background:#f8fafc'>"
             + "".join(rows_html)
             + "</table>"
         )
 
     msg_content = note if (req_asn and note) else (safe_vars.get("message") or body_text)
-    msg_html = "<br/>".join(html_lib.escape(msg_content).splitlines())
+    msg_html = _format_rich_text_to_html(msg_content, pal)
 
     return (
-        f"<div style='margin-bottom:12px'>"
-        f"<span style='display:inline-block;padding:3px 10px;border-radius:999px;background:{pal['accent']};color:#ffffff;font-size:11px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase'>PEERING</span>"
-        f"<h2 style='margin:10px 0 6px 0;font-size:17px;line-height:1.35;color:#0f172a'>{title_safe}</h2>"
-        f"</div>"
         f"{details_table}"
         f"<div style='padding:14px 16px;background:#f8fafc;border-left:3px solid {pal['accent']};border-radius:6px;color:#1e293b;font-size:13.5px;line-height:1.65'>"
         f"{msg_html}"
@@ -110,8 +449,8 @@ def render_email_template(settings: dict[str, Any], tpl_key: str, variables: dic
     """Render (subject, text_body, html_body) matching either the active site theme or custom mail theme."""
     tpl_theme = settings.get("mail_template_theme") or "follow_site"
     if tpl_theme == "follow_site":
-        tpl_theme = settings.get("theme_layout") or "sidebar-classic"
-    pal = MAIL_THEME_PALETTES.get(tpl_theme, MAIL_THEME_PALETTES["sidebar-classic"])
+        tpl_theme = settings.get("theme_layout") or "mega-menu"
+    pal = MAIL_THEME_PALETTES.get(tpl_theme, MAIL_THEME_PALETTES["mega-menu"])
 
     ixp = settings.get("ixp_shortname") or settings.get("ixp_name") or "OpenIX"
     defaults = DEFAULT_MAIL_TEMPLATES.get(tpl_key, DEFAULT_MAIL_TEMPLATES["uptime"])
@@ -120,15 +459,15 @@ def render_email_template(settings: dict[str, Any], tpl_key: str, variables: dic
 
     safe_vars = {
         "ixp": ixp,
-        "name": "",
+        "name": "Member",
         "email": "",
         "code": "",
         "title": "",
         "message": "",
         "severity": "INFO",
-        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
     }
-    safe_vars.update({k: str(v) for k, v in variables.items()})
+    safe_vars.update({k: str(v) for k, v in variables.items() if v is not None})
 
     class _SafeDict(dict):
         def __missing__(self, key):
@@ -136,32 +475,15 @@ def render_email_template(settings: dict[str, Any], tpl_key: str, variables: dic
 
     subject = subj_raw.format_map(_SafeDict(safe_vars))
     body_text = body_raw.format_map(_SafeDict(safe_vars))
-    if tpl_key == "peering":
-        inner_html = _render_peering_card_html(pal, safe_vars, body_text)
-    else:
-        inner_html = "<br/>".join(html_lib.escape(body_text).splitlines())
-    ixp_safe = html_lib.escape(ixp)
-    noc_safe = html_lib.escape(settings.get("noc_email") or "")
-    web_safe = html_lib.escape(settings.get("website") or "")
-    subj_safe = html_lib.escape(subject)
-
-    html = (
-        "<!DOCTYPE html>"
-        "<html lang=\"en\">"
-        "<head>"
-        "<meta charset=\"utf-8\">"
-        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        f"<title>{subj_safe}</title>"
-        "</head>"
-        "<body style=\"margin:0;padding:0;background:#f8fafc;font-family:IBM Plex Sans,Inter,Arial,sans-serif\">"
-        "<div style='background:#f8fafc;padding:28px 16px;font-family:IBM Plex Sans,Inter,Arial,sans-serif'>"
-        "<div style='max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden'>"
-        f"<div style='background:{pal['bg']};border-bottom:3px solid {pal['accent']};padding:18px 24px;color:#ffffff;font-size:15px;font-weight:700;letter-spacing:-0.01em'>{ixp_safe}</div>"
-        f"<div style='padding:24px;color:#0f172a;font-size:14px;line-height:1.65'>{inner_html}</div>"
-        "<div style='background:#f8fafc;border-top:1px solid #e2e8f0;padding:14px 24px;font-size:11px;color:#64748b'>"
-        f"{ixp_safe}{' &middot; ' + noc_safe if noc_safe else ''}{' &middot; ' + web_safe if web_safe else ''}"
-        "</div></div></div>"
-        "</body></html>"
+    inner_html = _render_peering_card_html(pal, safe_vars, body_text) if tpl_key == "peering" else ""
+    html = build_branded_email_html(
+        settings=settings,
+        subject=subject,
+        body_text=body_text,
+        inner_html=inner_html,
+        category=tpl_key,
+        cta_url=str(variables.get("cta_url") or ""),
+        cta_label=str(variables.get("cta_label") or ""),
     )
     return subject, body_text, html
 
@@ -269,7 +591,7 @@ def _send_via_mailtransit_api(
         "to": [to_email],
         "subject": subject,
         "text": body_text,
-        "html": body_html or f"<pre>{html_lib.escape(body_text)}</pre>",
+        "html": body_html,
     }
     if reply_to and "@" in reply_to:
         payload["reply_to"] = reply_to.strip()
@@ -293,14 +615,42 @@ def send_mail_with_settings(
     body_html: str = "",
     reply_to: str = "",
     include_unsubscribe: bool = True,
+    category: str = "",
+    cta_url: str = "",
+    cta_label: str = "",
 ) -> dict[str, Any]:
-    """Dispatch real email using the provider configured in OpenIX Settings."""
+    """Dispatch real email using the configured provider, ALWAYS enforcing the branded HTML template."""
     provider = (settings.get("mail_provider") or "none").lower()
     from_name = settings.get("mail_from_name") or settings.get("ixp_shortname") or "OpenIX NOC"
     from_email = settings.get("mail_from_email") or settings.get("noc_email") or ""
 
     if provider == "none" or not provider:
         raise RuntimeError("No active outbound mail provider is selected in Settings > Mail & SMTP.")
+
+    # UNIVERSAL BRANDED HTML ENFORCEMENT:
+    # Even if a caller only passed plain text (or an HTML snippet), ALWAYS wrap in the full branded shell!
+    raw_html = (body_html or "").strip()
+    if not raw_html:
+        final_html = build_branded_email_html(
+            settings=settings,
+            subject=subject,
+            body_text=body_text,
+            category=category,
+            cta_url=cta_url,
+            cta_label=cta_label,
+        )
+    elif "<!doctype html" not in raw_html.lower():
+        final_html = build_branded_email_html(
+            settings=settings,
+            subject=subject,
+            body_text=body_text,
+            inner_html=raw_html,
+            category=category,
+            cta_url=cta_url,
+            cta_label=cta_label,
+        )
+    else:
+        final_html = raw_html
 
     if provider == "mailtransit_api":
         return _send_via_mailtransit_api(
@@ -311,7 +661,7 @@ def send_mail_with_settings(
             to_email=to_email,
             subject=subject,
             body_text=body_text,
-            body_html=body_html,
+            body_html=final_html,
             reply_to=reply_to,
         )
 
@@ -327,7 +677,7 @@ def send_mail_with_settings(
             to_email=to_email,
             subject=subject,
             body_text=body_text,
-            body_html=body_html,
+            body_html=final_html,
             reply_to=reply_to,
             include_unsubscribe=include_unsubscribe,
         )
@@ -344,7 +694,7 @@ def send_mail_with_settings(
             to_email=to_email,
             subject=subject,
             body_text=body_text,
-            body_html=body_html,
+            body_html=final_html,
             reply_to=reply_to,
             include_unsubscribe=include_unsubscribe,
         )
@@ -363,7 +713,7 @@ def send_mail_with_settings(
             to_email=to_email,
             subject=subject,
             body_text=body_text,
-            body_html=body_html,
+            body_html=final_html,
             reply_to=reply_to,
             include_unsubscribe=include_unsubscribe,
         )
@@ -380,7 +730,7 @@ def send_mail_with_settings(
         to_email=to_email,
         subject=subject,
         body_text=body_text,
-        body_html=body_html,
+        body_html=final_html,
         reply_to=reply_to,
         include_unsubscribe=include_unsubscribe,
     )
@@ -394,13 +744,14 @@ def emit_notification(
     message: str,
     meta: dict[str, Any] | None = None,
     skip_email: bool = False,
+    extra_recipients: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Store an operational notification and dispatch Email / Webhook according to notification rules."""
+    """Store an operational notification and dispatch branded HTML Email / Webhook."""
     settings = get_settings_dict(conn)
-    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    meta_str = json.dumps(meta or {}, ensure_ascii=False)
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    meta_dict = meta or {}
+    meta_str = json.dumps(meta_dict, ensure_ascii=False)
 
-    # Check category toggles
     cat_allowed = True
     if category == "uptime" and settings.get("notify_uptime") is False:
         cat_allowed = False
@@ -415,16 +766,38 @@ def emit_notification(
     if not skip_email and cat_allowed and settings.get("notify_email_enabled") and settings.get("mail_provider", "none") != "none":
         recipients_raw = settings.get("notify_emails") or settings.get("noc_email") or ""
         recipients = [e.strip() for e in recipients_raw.split(",") if "@" in e]
+        for extra in (extra_recipients or []):
+            ex_clean = (extra or "").strip()
+            if "@" in ex_clean and ex_clean not in recipients:
+                recipients.append(ex_clean)
         tpl_key = category if category in DEFAULT_MAIL_TEMPLATES else "uptime"
+        website = (settings.get("website") or "").strip().rstrip("/")
+        target_path = str(meta_dict.get("target_url") or "")
+        cta_url = f"{website}{target_path}" if (website and target_path.startswith("/")) else website
         subj, txt, html = render_email_template(
             settings,
             tpl_key,
-            {"title": title, "message": message, "severity": severity.upper(), "timestamp": now_iso},
+            {
+                "title": title,
+                "message": message,
+                "severity": severity.upper(),
+                "timestamp": now_iso,
+                "cta_url": cta_url,
+            },
         )
-        inc_unsub = category not in ("security", "reset")
-        for rcpt in recipients[:10]:
+        inc_unsub = category not in ("security", "reset", "twofa")
+        for rcpt in recipients[:15]:
             try:
-                send_mail_with_settings(settings, rcpt, subj, txt, html, include_unsubscribe=inc_unsub)
+                send_mail_with_settings(
+                    settings,
+                    rcpt,
+                    subj,
+                    txt,
+                    html,
+                    include_unsubscribe=inc_unsub,
+                    category=tpl_key,
+                    cta_url=cta_url,
+                )
                 email_sent = 1
             except Exception:
                 pass
@@ -442,7 +815,7 @@ def emit_notification(
                         "message": message,
                         "text": f"[{severity.upper()}] {title} — {message}",
                         "timestamp": now_iso,
-                        "meta": meta or {},
+                        "meta": meta_dict,
                     },
                 )
                 if resp.status_code < 400:
@@ -453,7 +826,7 @@ def emit_notification(
     cur = conn.execute(
         """INSERT INTO notifications (category, severity, title, message, meta_json, is_read, email_sent, webhook_sent, created_at)
            VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)""",
-        (category, severity, title, message, meta_str, email_sent, webhook_sent, now_iso),
+        (category, severity, title, message, meta_str, email_sent, webhook_sent, datetime.datetime.now(datetime.timezone.utc).isoformat()),
     )
     conn.commit()
     return {
