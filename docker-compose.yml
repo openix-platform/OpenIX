@@ -1,0 +1,15 @@
+services:
+  openix:
+    build: .
+    container_name: openix-platform
+    restart: unless-stopped
+    ports:
+      - "${OPENIX_PORT:-9180}:8080"
+    environment:
+      - OPENIX_JWT_SECRET=${OPENIX_JWT_SECRET:-change-me-on-install}
+      - OPENIX_DATA_DIR=/data
+    volumes:
+      - openix_data:/data
+
+volumes:
+  openix_data:
