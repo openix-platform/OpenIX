@@ -226,6 +226,30 @@ def normalize_mac(mac: str) -> str:
     return ":".join(hex_only[i : i + 2] for i in range(0, 12, 2))
 
 
+_TR_ASCII_MAP = str.maketrans({
+    "ç": "c", "Ç": "c",
+    "ğ": "g", "Ğ": "g",
+    "ı": "i", "İ": "i",
+    "ö": "o", "Ö": "o",
+    "ş": "s", "Ş": "s",
+    "ü": "u", "Ü": "u",
+})
+
+
+def slugify_member_handle(shortname: str, asn: int, username: str = "") -> str:
+    """Build a clean, readable, URL-safe member handle/username (e.g. 'osnet', 'yzsunucum', 'as212513')."""
+    cand = (username or "").strip()
+    if not cand or cand.isdigit():
+        cand = (shortname or "").strip()
+    s = cand.translate(_TR_ASCII_MAP).lower()
+    s = s.replace("+", "-plus")
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+    s = re.sub(r"-{2,}", "-", s)[:48].strip("-")
+    if not s or s.isdigit():
+        return f"as{int(asn or 0)}" if asn else "member"
+    return s
+
+
 def classify_vendor_text(text: str) -> tuple[str, str]:
     """Classify a freeform company/LLDP/board string into canonical (vendor_id, model)."""
     low = (text or "").lower()

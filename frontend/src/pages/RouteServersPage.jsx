@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { apiGet, apiSend, getAuthToken } from "../lib/api";
+import { memberSlug } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { useAlerts } from "../lib/alerts";
 import MemberBadges from "../components/MemberBadges";
@@ -897,7 +898,7 @@ export default function RouteServersPage() {
                       <td className="px-4 py-2.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Link
-                            to={`/members/${s.id}`}
+                            to={`/members/${encodeURIComponent(memberSlug(s))}`}
                             className="font-bold text-sky-700 hover:underline"
                             data-no-translate="1"
                           >

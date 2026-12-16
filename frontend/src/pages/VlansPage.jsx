@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Check, Copy, Layers, Lock, Network, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { apiGet, apiSend } from "../lib/api";
+import { memberSlug } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { useAlerts } from "../lib/alerts";
 
@@ -530,7 +531,7 @@ export default function VlansPage() {
                                   ) : (
                                     <div className="inline-flex items-center gap-1.5">
                                       {u.member_id ? (
-                                        <Link to={`/members/${u.member_id}`} className="font-mono font-bold text-sky-700 hover:underline" data-no-translate="1">
+                                        <Link to={`/members/${encodeURIComponent(memberSlug(u))}`} className="font-mono font-bold text-sky-700 hover:underline" data-no-translate="1">
                                           AS{u.asn}
                                         </Link>
                                       ) : (

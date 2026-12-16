@@ -15,6 +15,7 @@ import {
 import { apiGet, apiSend, getAuthToken } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { useAlerts } from "../lib/alerts";
+import { memberSlug } from "../lib/format";
 import MemberBadges from "../components/MemberBadges";
 import RouterVendorBadge from "../components/RouterVendorBadge";
 
@@ -136,8 +137,10 @@ export default function PeeringMatrixPage() {
   }, [load]);
 
   const isPublicView = Boolean(data?.public_view);
-  const memberDetailHref = (memberId) =>
-    isPublicView ? `/customer/detail/${memberId}` : `/members/${memberId}`;
+  const memberDetailHref = (rowOrId) => {
+    const handle = typeof rowOrId === "object" ? memberSlug(rowOrId) : rowOrId;
+    return isPublicView ? `/customer/detail/${encodeURIComponent(handle)}` : `/members/${encodeURIComponent(handle)}`;
+  };
 
   const openRequestModal = (prefillTarget = null) => {
     if (isPublicView) {
@@ -593,7 +596,7 @@ export default function PeeringMatrixPage() {
                     >
                       <div className="inline-flex items-center gap-1.5">
                         <Link
-                          to={memberDetailHref(row.id)}
+                          to={memberDetailHref(row)}
                           data-no-translate="1"
                           className="inline-flex items-center gap-1.5 group"
                         >

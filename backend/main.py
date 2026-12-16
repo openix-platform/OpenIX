@@ -44,6 +44,7 @@ from contracts_engine import build_contracts_router
 from ai_orchestrator import build_ai_orchestrator_router
 from updater_engine import build_updater_router
 from agentic_seo import build_agentic_seo_router, build_ssr_spa_html, invalidate_seo_cache
+from seo_pinger import build_seo_pinger_router, daily_seo_ping_loop
 from lg_engine import build_lg_router
 from statistics_engine import build_statistics_router
 from ripestat_suite import build_ripestat_router
@@ -60,6 +61,7 @@ from router_fingerprint import (
     normalize_mac,
     probe_mikrotik_peer_macs_and_neighbors,
     resolve_asn_country,
+    slugify_member_handle,
 )
 from notifier import DEFAULT_MAIL_TEMPLATES, emit_notification, render_email_template, send_mail_with_settings
 from security_ext import (
@@ -427,6 +429,7 @@ async def _background_poller() -> None:
 async def _startup() -> None:
     init_db()
     asyncio.create_task(_background_poller())
+    asyncio.create_task(daily_seo_ping_loop())
 
 
 # ---------------------------------------------------------------------------
@@ -2128,15 +2131,16 @@ def public_overview():
     conn = get_conn()
     try:
         s = get_settings_dict(conn)
-        members = [
-            dict(r)
-            for r in conn.execute(
-                """SELECT asn, name, shortname, peering_policy, port_speed_mbps, rs_client,
-                          rpki_status, is_manrs_member, is_euroix_member, router_vendor, router_model, country, status
-                   FROM members WHERE status = 'active'
-                   ORDER BY port_speed_mbps DESC, asn ASC"""
-            ).fetchall()
-        ]
+        members = []
+        for r in conn.execute(
+            """SELECT asn, name, shortname, peering_policy, port_speed_mbps, rs_client,
+                      rpki_status, is_manrs_member, is_euroix_member, router_vendor, router_model, country, status
+               FROM members WHERE status = 'active'
+               ORDER BY port_speed_mbps DESC, asn ASC"""
+        ).fetchall():
+            dm = dict(r)
+            dm["slug"] = slugify_member_handle(dm.get("shortname") or "", int(dm.get("asn") or 0))
+            members.append(dm)
         facilities = [
             dict(r)
             for r in conn.execute(
@@ -2486,6 +2490,7 @@ def list_members(
             d = dict(r)
             d["is_manrs_member"] = bool(d.get("is_manrs_member"))
             d["is_euroix_member"] = bool(d.get("is_euroix_member"))
+            d["slug"] = slugify_member_handle(d.get("shortname") or "", int(d.get("asn") or 0))
             d["current_in_gbps"] = latest_bps.get(d["id"], 0.0)
             d["has_real_traffic"] = d["id"] in latest_bps
             out.append(d)
@@ -2494,30 +2499,78 @@ def list_members(
         conn.close()
 
 
-@app.get("/api/v1/members/{member_id}")
-async def get_member(member_id: int, range: str = Query("24h", pattern="^(24h|7d|30d|1y)$"), user=Depends(optional_user)):
+def _resolve_member_row(conn, member_ref: str):
+    """Resolve a member by username/slug ('osnet', 'yzsunucum', 'as212513'), numeric ID ('1'), or ASN ('212513')."""
+    ref_raw = (member_ref or "").strip()
+    if not ref_raw:
+        return None
+    ref_low = ref_raw.lower()
+    base_sql = (
+        "SELECT m.*, s.name AS switch_name, s.vendor AS switch_vendor, s.model AS switch_model, s.facility AS switch_facility "
+        "FROM members m LEFT JOIN switches s ON s.id = m.switch_id"
+    )
+    # 1) Numeric ID or ASN (100% backward compatible with /customer/detail/1 and /customer/detail/212513)
+    if ref_raw.isdigit():
+        num = int(ref_raw)
+        row = conn.execute(f"{base_sql} WHERE m.id=?", (num,)).fetchone()
+        if row:
+            return row
+        return conn.execute(f"{base_sql} WHERE m.asn=? LIMIT 1", (num,)).fetchone()
+
+    # 2) Explicit 'as<ASN>' handle (e.g. as212513)
+    m_as = re.match(r"^as(\d+)$", ref_low)
+    if m_as:
+        row = conn.execute(f"{base_sql} WHERE m.asn=? LIMIT 1", (int(m_as.group(1)),)).fetchone()
+        if row:
+            return row
+
+    # 3) Linked user username match (users.username -> peeringdb_asns)
+    try:
+        u_row = conn.execute(
+            "SELECT username, peeringdb_asns FROM users WHERE LOWER(username)=? LIMIT 1",
+            (ref_low,),
+        ).fetchone()
+        if u_row:
+            asns = json.loads(u_row["peeringdb_asns"] or "[]")
+            for a in asns:
+                try:
+                    row = conn.execute(f"{base_sql} WHERE m.asn=? LIMIT 1", (int(a),)).fetchone()
+                    if row:
+                        return row
+                except Exception:
+                    continue
+    except Exception:
+        pass
+
+    # 4) Exact slugified shortname / name match (e.g. 'osnet', 'rokr-services-bv', 'network-plus')
+    all_rows = conn.execute(f"{base_sql} ORDER BY m.id ASC").fetchall()
+    for r in all_rows:
+        if slugify_member_handle(r["shortname"] or "", int(r["asn"] or 0)) == ref_low:
+            return r
+    for r in all_rows:
+        if slugify_member_handle(r["name"] or "", int(r["asn"] or 0)) == ref_low:
+            return r
+    # 5) Trailing -as<ASN> slug fallback (e.g. osnet-as212513)
+    m_tail = re.search(r"-as(\d+)$", ref_low)
+    if m_tail:
+        return conn.execute(f"{base_sql} WHERE m.asn=? LIMIT 1", (int(m_tail.group(1)),)).fetchone()
+    return None
+
+
+@app.get("/api/v1/members/{member_ref}")
+async def get_member(member_ref: str, range: str = Query("24h", pattern="^(24h|7d|30d|1y)$"), user=Depends(optional_user)):
     conn = get_conn()
     try:
         settings = get_settings_dict(conn)
         is_authed = user is not None
         is_admin_or_staff = is_authed and (user.get("role") in ("admin", "staff"))
-        # Look up by primary key id first, then fall back to ASN so /customer/detail/212513 and /customer/detail/11 both work!
-        row = conn.execute(
-            """SELECT m.*, s.name AS switch_name, s.vendor AS switch_vendor, s.model AS switch_model, s.facility AS switch_facility
-               FROM members m LEFT JOIN switches s ON s.id = m.switch_id WHERE m.id=?""",
-            (member_id,),
-        ).fetchone()
-        if not row:
-            row = conn.execute(
-                """SELECT m.*, s.name AS switch_name, s.vendor AS switch_vendor, s.model AS switch_model, s.facility AS switch_facility
-                   FROM members m LEFT JOIN switches s ON s.id = m.switch_id WHERE m.asn=? LIMIT 1""",
-                (member_id,),
-            ).fetchone()
+        row = _resolve_member_row(conn, member_ref)
         if not row:
             raise HTTPException(404, "Member not found.")
         d = dict(row)
         d["is_manrs_member"] = bool(d.get("is_manrs_member"))
         d["is_euroix_member"] = bool(d.get("is_euroix_member"))
+        d["slug"] = slugify_member_handle(d.get("shortname") or "", int(d.get("asn") or 0))
         real_id = int(d["id"])
         traffic = _query_real_traffic(conn, "member", real_id, range)
         # Fetch linked patch panels / cross-connects for this member
@@ -3637,6 +3690,7 @@ def peering_matrix(
                 "id": row_m["id"],
                 "asn": row_m["asn"],
                 "shortname": row_m["shortname"],
+                "slug": slugify_member_handle(row_m.get("shortname") or "", int(row_m.get("asn") or 0)),
                 "name": row_m["name"],
                 "policy": row_m["peering_policy"],
                 "rs_client": bool(row_m["rs_client"]),
@@ -4138,6 +4192,7 @@ app.include_router(build_contracts_router(require_user, require_admin))
 app.include_router(build_ai_orchestrator_router(require_admin))
 app.include_router(build_updater_router(require_admin))
 app.include_router(build_agentic_seo_router())
+app.include_router(build_seo_pinger_router(require_admin))
 app.include_router(build_lg_router(optional_user, require_admin))
 app.include_router(build_statistics_router(optional_user))
 app.include_router(build_ripestat_router(optional_user, require_admin))

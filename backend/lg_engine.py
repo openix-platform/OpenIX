@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from database import get_conn, get_settings_dict
+from router_fingerprint import slugify_member_handle
 
 # ---------------------------------------------------------------------------
 # In-Memory TTL Cache
@@ -1313,6 +1314,7 @@ async def _fetch_birdseye_summary(
             "is_euroix_member": bool(m.get("is_euroix_member")),
             "port_speed_mbps": _safe_int(m.get("port_speed_mbps")),
             "member_id": _safe_int(m.get("id")) or None,
+            "member_slug": slugify_member_handle(m.get("shortname") or "", _safe_int(m.get("asn"))) if m.get("asn") else None,
         })
 
     peers.sort(key=lambda x: (0 if _is_state_up(x["state"]) else 1, x["asn"]))
@@ -1708,6 +1710,7 @@ async def _fetch_mikrotik_summary(
             "is_euroix_member": bool(m.get("is_euroix_member")),
             "port_speed_mbps": _safe_int(m.get("port_speed_mbps")),
             "member_id": _safe_int(m.get("id")) or None,
+            "member_slug": slugify_member_handle(m.get("shortname") or "", _safe_int(m.get("asn"))) if m.get("asn") else None,
         })
 
     if not peers:
@@ -1872,6 +1875,7 @@ def _build_fabric_summary(
             "is_euroix_member": bool(m.get("is_euroix_member")),
             "port_speed_mbps": _safe_int(m.get("port_speed_mbps")),
             "member_id": _safe_int(m.get("id")) or None,
+            "member_slug": slugify_member_handle(m.get("shortname") or "", _safe_int(m.get("asn"))) if m.get("asn") else None,
         })
 
     peers.sort(key=lambda x: (0 if _is_state_up(x["state"]) else 1, -x["pfx_received"], x["asn"]))

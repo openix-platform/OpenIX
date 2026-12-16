@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { apiGet } from "../lib/api";
+import { memberSlug } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { useAlerts } from "../lib/alerts";
 import RouterVendorBadge from "../components/RouterVendorBadge";
@@ -487,7 +488,7 @@ function PeerDetailsModal({ peer, routerName, onClose, onInspect }) {
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <Link
-              to={`/customer/detail/${peer.member_id || peer.asn}`}
+              to={`/customer/detail/${encodeURIComponent(memberSlug(peer))}`}
               className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
             >
               {t("View Member Profile")} <ArrowUpRight className="h-3.5 w-3.5" />
@@ -999,7 +1000,7 @@ export default function RouteServerLgPage() {
                             <td className="px-3 py-2">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <Link
-                                  to={`/customer/detail/${p.member_id || p.asn}`}
+                                  to={`/customer/detail/${encodeURIComponent(memberSlug(p))}`}
                                   className="font-semibold text-slate-900 hover:text-sky-700 hover:underline"
                                   data-no-translate="1"
                                 >
@@ -1556,7 +1557,7 @@ export default function RouteServerLgPage() {
                       <td className="px-4 py-2.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Link
-                            to={`/customer/detail/${p.member_id || p.asn}`}
+                            to={`/customer/detail/${encodeURIComponent(memberSlug(p))}`}
                             className="font-semibold text-slate-900 hover:text-sky-700 hover:underline"
                             data-no-translate="1"
                           >

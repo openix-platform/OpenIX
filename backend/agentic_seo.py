@@ -23,6 +23,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 from database import get_conn, get_settings_dict
+from router_fingerprint import slugify_member_handle
 
 EU_LANG_CODES = [
     "en", "de", "fr", "nl", "es", "it", "pl", "sv", "da", "fi",
@@ -63,15 +64,16 @@ def _load_public_snapshot() -> dict[str, Any]:
         admin_login_path = (s.get("admin_login_path") or "/admin-login").strip() or "/admin-login"
 
         # Active members summary (exact schema columns)
-        members = [
-            dict(r)
-            for r in conn.execute(
-                """SELECT id, asn, name, shortname, ipv4, ipv6, port_speed_mbps, peering_policy,
-                          rs_client, rpki_status, is_manrs_member, is_euroix_member,
-                          router_vendor, router_model, country, website, status
-                   FROM members WHERE status='active' ORDER BY port_speed_mbps DESC, asn ASC LIMIT 250"""
-            ).fetchall()
-        ]
+        members = []
+        for r in conn.execute(
+            """SELECT id, asn, name, shortname, ipv4, ipv6, port_speed_mbps, peering_policy,
+                      rs_client, rpki_status, is_manrs_member, is_euroix_member,
+                      router_vendor, router_model, country, website, status
+               FROM members WHERE status='active' ORDER BY port_speed_mbps DESC, asn ASC LIMIT 250"""
+        ).fetchall():
+            dm = dict(r)
+            dm["slug"] = slugify_member_handle(dm.get("shortname") or "", int(dm.get("asn") or 0))
+            members.append(dm)
         # Facilities / PoPs
         facilities = []
         try:
@@ -304,7 +306,21 @@ def build_ssr_spa_html(raw_html: str, request: Request, full_path: str = "") -> 
         if clean_path.startswith("/lg/"):
             page_title = f"Looking Glass {clean_path[4:].upper()} — {ixp_short}"
         elif clean_path.startswith("/customer/detail/"):
-            page_title = f"Member Network Detail — {ixp_short}"
+            ref = clean_path[len("/customer/detail/"):].strip("/").lower()
+            matched = next(
+                (
+                    m for m in snap["members"]
+                    if str(m.get("slug") or "").lower() == ref
+                    or f"as{m.get('asn')}" == ref
+                    or str(m.get("asn")) == ref
+                    or str(m.get("id")) == ref
+                ),
+                None,
+            )
+            if matched:
+                page_title = f"{matched.get('shortname') or matched.get('name')} (AS{matched['asn']}) — {ixp_short}"
+            else:
+                page_title = f"Member Network Detail — {ixp_short}"
         else:
             page_title = base_title
     is_private_route = clean_path.startswith(("/admin", "/setup", "/portal", "/dashboard", "/profile", "/tickets", "/contracts", "/switches"))
@@ -867,7 +883,12 @@ def build_agentic_seo_router() -> APIRouter:
             ("/legal/deletion", "0.6", "monthly", today, True),
             ("/ixf-members.json", "0.8", "hourly", today, False),
             ("/llms.txt", "0.8", "daily", today, False),
+            ("/rss.xml", "0.7", "daily", today, False),
         ]
+        for m in snap["members"]:
+            mslug = str(m.get("slug") or "").strip("/")
+            if mslug:
+                urls.append((f"/customer/detail/{quote(mslug)}", "0.8", "daily", today, False))
         for p in snap["cms_pages"]:
             slug = str(p.get("slug") or "").strip("/")
             if slug and slug != "home":
@@ -906,5 +927,73 @@ def build_agentic_seo_router() -> APIRouter:
             + "\n</urlset>\n"
         )
         return Response(content=xml, media_type="application/xml; charset=utf-8")
+
+    @r.api_route("/rss.xml", methods=["GET", "HEAD"])
+    def rss_xml(request: Request):
+        """RSS 2.0 + WebSub discovery feed for search engines, Ping-O-Matic, and PubSubHubbub."""
+        snap = _load_public_snapshot()
+        s = snap["settings_full"]
+        ex = snap["overview"]["exchange"]
+        stats = snap["overview"]["stats"]
+        origin = _origin(request, s)
+        ixp_name = (ex.get("ixp_name") or "OpenIX").strip()
+        ixp_short = (ex.get("ixp_shortname") or "OpenIX").strip()
+        pub_date = datetime.datetime.now(datetime.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S +0000")
+
+        items = [
+            (
+                f"{ixp_name} ({ixp_short}) — {stats['members_count']} Connected Networks",
+                f"{origin}/",
+                f"{ixp_name} carrier-neutral Internet Exchange operating {stats['members_count']} active ASNs with {stats['total_capacity_gbps']} Gbps capacity.",
+                f"{origin}/#overview-{pub_date[:16]}",
+            ),
+            (
+                f"{ixp_short} Route Server Looking Glass & BGP Diagnostics",
+                f"{origin}/lg",
+                f"Inspect live BGP Route Server sessions, RPKI ROA filtering, and peering policies on {ixp_short}.",
+                f"{origin}/lg",
+            ),
+            (
+                f"{ixp_short} Live Traffic Statistics",
+                f"{origin}/statistics/ixp",
+                f"Aggregate IXP, switch, VLAN, and PoP telemetry graphs for {ixp_short}.",
+                f"{origin}/statistics/ixp",
+            ),
+        ]
+        for m in snap["members"][:50]:
+            mslug = str(m.get("slug") or "").strip("/")
+            if mslug:
+                items.append((
+                    f"AS{m['asn']} — {m.get('shortname') or m.get('name')} at {ixp_short}",
+                    f"{origin}/customer/detail/{quote(mslug)}",
+                    f"Connected network AS{m['asn']} ({m.get('name') or ''}), policy: {m.get('peering_policy') or 'Open'}, RPKI: {m.get('rpki_status') or 'valid'}.",
+                    f"{origin}/customer/detail/{quote(mslug)}",
+                ))
+
+        xml_items = "\n".join(
+            f"    <item>\n"
+            f"      <title>{_html.escape(t)}</title>\n"
+            f"      <link>{_html.escape(link)}</link>\n"
+            f"      <guid isPermaLink=\"false\">{_html.escape(guid)}</guid>\n"
+            f"      <pubDate>{pub_date}</pubDate>\n"
+            f"      <description>{_html.escape(desc)}</description>\n"
+            f"    </item>"
+            for t, link, desc, guid in items
+        )
+        rss = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">\n'
+            "  <channel>\n"
+            f"    <title>{_html.escape(ixp_name)}</title>\n"
+            f"    <link>{_html.escape(origin)}/</link>\n"
+            f"    <description>{_html.escape(ixp_name)} — Internet Exchange Point Directory &amp; Telemetry Feed</description>\n"
+            f'    <atom:link href="{_html.escape(origin)}/rss.xml" rel="self" type="application/rss+xml"/>\n'
+            '    <atom:link href="https://pubsubhubbub.appspot.com/" rel="hub"/>\n'
+            f"    <lastBuildDate>{pub_date}</lastBuildDate>\n"
+            f"{xml_items}\n"
+            "  </channel>\n"
+            "</rss>\n"
+        )
+        return Response(content=rss, media_type="application/rss+xml; charset=utf-8")
 
     return r

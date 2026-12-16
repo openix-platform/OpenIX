@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useLocation, useOutletContext, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useOutletContext, useParams } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -226,6 +226,7 @@ function CopyButton({ value, copyKey, copiedKey, onCopy, label = "" }) {
 export default function MemberDetailPage() {
   const { id } = useParams();
   const location = useLocation();
+  const navigate = useNavigate();
   const { t } = useI18n();
   const alerts = useAlerts() || {};
   const { me } = useOutletContext() || {};
@@ -264,11 +265,16 @@ export default function MemberDetailPage() {
   useEffect(() => {
     let active = true;
     setErr("");
-    apiGet(`/members/${id}?range=${range}`)
+    apiGet(`/members/${encodeURIComponent(id)}?range=${range}`)
       .then((res) => {
         if (!active) return;
         setData(res);
         setErr("");
+        const canonical = res?.member?.slug;
+        if (canonical && /^\d+$/.test(String(id || "")) && canonical !== String(id)) {
+          const base = location.pathname.startsWith("/customer/detail") ? "/customer/detail" : "/members";
+          navigate(`${base}/${encodeURIComponent(canonical)}`, { replace: true });
+        }
       })
       .catch((e) => {
         if (!active) return;

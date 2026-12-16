@@ -29,6 +29,7 @@ import {
   X,
 } from "lucide-react";
 import { apiGet } from "../lib/api";
+import { memberSlug } from "../lib/format";
 import { formatPortSpeed } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import PublicShell from "../components/PublicShell";
@@ -847,7 +848,7 @@ export default function StatisticsPage({ publicStandalone }) {
                     )}
                     {!isStandalone && (
                       <Link
-                        to={`/members/${selectedTarget.id}`}
+                        to={`/members/${encodeURIComponent(memberSlug(selectedTarget))}`}
                         className="ml-auto font-sans font-semibold text-sky-700 hover:underline"
                       >
                         View Member Profile →

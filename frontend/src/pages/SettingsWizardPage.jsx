@@ -254,6 +254,51 @@ export default function SettingsWizardPage({ onReloadSetup }) {
   const [ripeSaving, setRipeSaving] = useState(false);
   const [ripeClearing, setRipeClearing] = useState(false);
 
+  // SEO Sitemap & Daily Auto-Ping state
+  const [seoPing, setSeoPing] = useState(null);
+  const [seoPinging, setSeoPinging] = useState(false);
+
+  const loadSeoPing = async () => {
+    if (!getAuthToken()) return;
+    try {
+      const res = await apiGet("/admin/seo/ping-status");
+      setSeoPing(res || null);
+    } catch {
+      // ignore if non-admin
+    }
+  };
+
+  const toggleSeoAutoPing = async (nextEnabled) => {
+    try {
+      await apiSend("/admin/seo/config", "PUT", {
+        seo_autoping_enabled: Boolean(nextEnabled),
+        seo_site_origin: seoPing?.origin || "",
+      });
+      setSeoPing((prev) => (prev ? { ...prev, enabled: Boolean(nextEnabled) } : prev));
+      notify("ok", nextEnabled ? "Daily SEO Sitemap Auto-Ping enabled (every 24h)." : "Daily SEO Auto-Ping paused.");
+    } catch (ex) {
+      notify("err", ex.message || "Failed to update SEO Auto-Ping setting.");
+    }
+  };
+
+  const triggerSeoPingNow = async () => {
+    setSeoPinging(true);
+    try {
+      const rep = await apiSend("/admin/seo/ping-now", "POST", {});
+      await loadSeoPing();
+      notify(
+        rep.ok ? "ok" : "err",
+        rep.ok
+          ? `Ping completed: ${rep.succeeded}/${rep.total} search & ping services accepted (${rep.url_count} URLs).`
+          : rep.error || "Ping failed."
+      );
+    } catch (ex) {
+      notify("err", ex.message || "SEO Ping failed.");
+    } finally {
+      setSeoPinging(false);
+    }
+  };
+
   const applyRipestatPayload = (res) => {
     if (!res) return;
     const settingsObj = res.settings || {};
@@ -381,6 +426,9 @@ export default function SettingsWizardPage({ onReloadSetup }) {
   useEffect(() => {
     if (tab === "ripestat") {
       loadRipestat();
+    }
+    if (tab === "general") {
+      loadSeoPing();
     }
   }, [tab]);
 
@@ -665,6 +713,78 @@ export default function SettingsWizardPage({ onReloadSetup }) {
                 />
               </div>
             </div>
+
+            {/* Sitemap.xml, RSS & Daily Auto-Ping Service */}
+            {seoPing && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-3 mt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      Dynamic Sitemap &amp; Daily Auto-Ping (IndexNow · WebSub · Ping-O-Matic · Yandex)
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Automatically pings all major search &amp; discovery networks once every 24 hours ({seoPing.url_count || 0} indexed URLs).
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(seoPing.enabled)}
+                        onChange={(e) => toggleSeoAutoPing(e.target.checked)}
+                        className="accent-emerald-700"
+                      />
+                      <span>Auto-Ping Daily (24h)</span>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={seoPinging}
+                      onClick={triggerSeoPingNow}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 hover:bg-emerald-800 px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
+                    >
+                      {seoPinging ? "Pinging..." : "Ping All Now"}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-mono">
+                  <a href={seoPing.sitemap_url} target="_blank" rel="noreferrer" className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-sky-700 hover:underline truncate">
+                    Sitemap: /sitemap.xml
+                  </a>
+                  <a href={seoPing.rss_url} target="_blank" rel="noreferrer" className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-sky-700 hover:underline truncate">
+                    RSS Feed: /rss.xml
+                  </a>
+                  <a href={seoPing.indexnow_key_url} target="_blank" rel="noreferrer" className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-emerald-700 hover:underline truncate">
+                    IndexNow Key: /{seoPing.indexnow_key?.slice(0, 10)}…txt
+                  </a>
+                </div>
+
+                {seoPing.last_ping_at && (
+                  <div className="text-[11px] text-slate-500 flex flex-wrap gap-4">
+                    <span>Last ping: <strong className="font-mono text-slate-700">{seoPing.last_ping_at.slice(0, 19).replace("T", " ")} UTC</strong></span>
+                    {seoPing.next_ping_at && (
+                      <span>Next auto-ping: <strong className="font-mono text-slate-700">{seoPing.next_ping_at.slice(0, 19).replace("T", " ")} UTC</strong></span>
+                    )}
+                    {seoPing.last_report?.total > 0 && (
+                      <span>Result: <strong className="font-mono text-emerald-700">{seoPing.last_report.succeeded}/{seoPing.last_report.total} OK</strong></span>
+                    )}
+                  </div>
+                )}
+
+                {Array.isArray(seoPing.last_report?.results) && seoPing.last_report.results.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                    {seoPing.last_report.results.map((r) => (
+                      <div key={r.id} className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]">
+                        <span className="truncate text-slate-700" title={r.detail}>{r.service}</span>
+                        <span className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${r.ok ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-amber-50 text-amber-800 border border-amber-200"}`}>
+                          {r.ok ? `OK ${r.status_code}` : `HTTP ${r.status_code || "ERR"}`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
           <div>
             <label className="block font-semibold text-slate-700 mb-1">Country</label>

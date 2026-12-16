@@ -34,3 +34,26 @@ export function formatPortSpeed(mbps) {
   if (v >= 1000) return `${Number((v / 1000).toFixed(1))}G`;
   return `${Math.round(v)}M`;
 }
+
+export function memberSlug(m) {
+  if (!m) return "";
+  if (typeof m === "string") return m;
+  const direct = String(m.slug || m.member_slug || "").trim();
+  if (direct && !/^\d+$/.test(direct)) return direct;
+  const raw = String(m.shortname || m.name || "").trim();
+  if (raw) {
+    const map = { ç: "c", Ç: "c", ğ: "g", Ğ: "g", ı: "i", İ: "i", ö: "o", Ö: "o", ş: "s", Ş: "s", ü: "u", Ü: "u" };
+    const clean = raw
+      .replace(/[çÇğĞıİöÖşŞüÜ]/g, (ch) => map[ch] || ch)
+      .toLowerCase()
+      .replace(/\+/g, "-plus")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .replace(/-{2,}/g, "-")
+      .slice(0, 48)
+      .replace(/-+$/, "");
+    if (clean && !/^\d+$/.test(clean)) return clean;
+  }
+  if (m.asn) return `as${m.asn}`;
+  return String(m.id || m.member_id || "");
+}

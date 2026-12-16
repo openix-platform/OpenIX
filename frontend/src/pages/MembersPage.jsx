@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
 import { Check, ChevronLeft, ChevronRight, Copy, Cpu, DownloadCloud, KeyRound, Pencil, Plus, RefreshCw, Search, ShieldCheck, Trash2, X } from "lucide-react";
 import { apiGet, apiSend } from "../lib/api";
-import { formatBitsPerSec, formatPortSpeed } from "../lib/format";
+import { formatBitsPerSec, formatPortSpeed, memberSlug } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { useAlerts } from "../lib/alerts";
 import MemberBadges from "../components/MemberBadges";
@@ -578,11 +578,11 @@ export default function MembersPage() {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <AsnIconStrip country={m.country} vendor={m.router_vendor} model={m.router_model} rsClient={m.rs_client} size="sm" />
-                      <Link to={`/members/${m.id}`} className="font-mono font-bold text-sky-700 hover:underline" data-no-translate="1">
+                      <Link to={`/members/${memberSlug(m)}`} className="font-mono font-bold text-sky-700 hover:underline" data-no-translate="1">
                         AS{m.asn}
                       </Link>
                       <span className="text-slate-300">·</span>
-                      <Link to={`/members/${m.id}`} className="font-semibold text-slate-900 hover:text-sky-700 truncate" data-no-translate="1">
+                      <Link to={`/members/${memberSlug(m)}`} className="font-semibold text-slate-900 hover:text-sky-700 truncate" data-no-translate="1">
                         {m.shortname}
                       </Link>
                       {memberStatusBadge(m.status)}
@@ -626,7 +626,7 @@ export default function MembersPage() {
                   <ShieldCheck className="h-3 w-3" /> {m.rpki_status || "not-found"}
                 </span>
                 <div className="flex items-center gap-2.5">
-                  <Link to={`/members/${m.id}`} className="text-sky-700 font-semibold hover:underline">Details</Link>
+                  <Link to={`/members/${memberSlug(m)}`} className="text-sky-700 font-semibold hover:underline">Details</Link>
                   {canManage && (
                     <>
                       <button
@@ -704,12 +704,12 @@ export default function MembersPage() {
                   <td className="px-4 py-3 whitespace-nowrap" data-no-translate="1">
                     <div className="inline-flex items-center gap-2">
                       <AsnIconStrip country={m.country} vendor={m.router_vendor} model={m.router_model} rsClient={m.rs_client} size="sm" />
-                      <Link to={`/members/${m.id}`} className="font-mono font-bold text-sky-700 hover:underline">AS{m.asn}</Link>
+                      <Link to={`/members/${memberSlug(m)}`} className="font-mono font-bold text-sky-700 hover:underline">AS{m.asn}</Link>
                     </div>
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <Link to={`/members/${m.id}`} className="font-semibold text-slate-900 hover:text-sky-700" data-no-translate="1">{m.shortname}</Link>
+                      <Link to={`/members/${memberSlug(m)}`} className="font-semibold text-slate-900 hover:text-sky-700" data-no-translate="1">{m.shortname}</Link>
                       <MemberBadges isManrs={m.is_manrs_member} isEuroix={m.is_euroix_member} />
                       {memberStatusBadge(m.status)}
                     </div>
@@ -730,7 +730,7 @@ export default function MembersPage() {
                     {m.has_real_traffic ? formatBitsPerSec(m.current_in_bps ?? Number(m.current_in_gbps || 0) * 1e9) : "—"}
                   </td>
                   <td className="px-4 py-3 text-right whitespace-nowrap">
-                    <Link to={`/members/${m.id}`} className="text-sky-700 font-semibold hover:underline mr-2.5">Details</Link>
+                    <Link to={`/members/${memberSlug(m)}`} className="text-sky-700 font-semibold hover:underline mr-2.5">Details</Link>
                     {canManage && (
                       <>
                         <button
