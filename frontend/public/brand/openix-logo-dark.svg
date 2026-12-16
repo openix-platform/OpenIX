@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 56" fill="none">
+  <g transform="translate(4, 4)">
+    <polygon points="24,1 44,12.5 44,35.5 24,47 4,35.5 4,12.5" fill="#0f172a" stroke="#10b981" stroke-width="2.2"/>
+    <path d="M14 16 L34 32 M34 16 L14 32" stroke="#38bdf8" stroke-width="3.2" stroke-linecap="round"/>
+    <circle cx="14" cy="16" r="3.4" fill="#34d399"/>
+    <circle cx="34" cy="16" r="3.4" fill="#38bdf8"/>
+    <circle cx="14" cy="32" r="3.4" fill="#38bdf8"/>
+    <circle cx="34" cy="32" r="3.4" fill="#34d399"/>
+    <circle cx="24" cy="24" r="4.2" fill="#ffffff" stroke="#10b981" stroke-width="2"/>
+  </g>
+  <text x="62" y="34" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="25" font-weight="800" letter-spacing="-0.6" fill="#f8fafc">Open<tspan fill="#34d399">IX</tspan></text>
+  <text x="63" y="47" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="8.2" font-weight="700" letter-spacing="2.2" fill="#94a3b8">OPEN INTERNET EXCHANGE</text>
+</svg>
