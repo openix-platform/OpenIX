@@ -1,0 +1,25 @@
+name: OpenIX CI — Backend Tests & 30-Language i18n Integrity
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  i18n-and-backend-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check 30-Language i18n Completeness & UTF-8 Integrity
+        run: python scripts/check_i18n_completeness.py
+      - name: Install Backend Dependencies
+        run: |
+          pip install --no-cache-dir -r backend/requirements.txt pytest
+      - name: Strict Python Compile Check
+        run: python -W error -m compileall -q backend
+      - name: Run 20-Suite Commerce, Billing, Provisioning, Dunning & MCP v2 Tests
+        run: pytest -v tests/test_commerce_full_suite.py

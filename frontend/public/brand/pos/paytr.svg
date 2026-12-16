@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="140" height="44" viewBox="0 0 140 44" role="img" aria-label="PayTR">
+  <title>PayTR</title>
+  <rect x="1" y="1" width="138" height="42" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1" />
+  <g transform="translate(16, 10) scale(1.0)">
+    <rect x="2.2" y="4.8" width="19.6" height="14.4" rx="3.2" fill="#0052CC" />
+    <rect x="2.2" y="8.2" width="19.6" height="2.6" fill="#0F2A5F" />
+    <path d="M13.4 12.6L16.5 14.9L13.4 17.2H16.2L19.3 14.9L16.2 12.6H13.4Z" fill="#E11D48" />
+    <rect x="5.0" y="13.4" width="5.2" height="3.0" rx="0.9" fill="#93C5FD" />
+  </g>
+  <text x="47" y="29" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="21" font-weight="900" letter-spacing="-0.4">
+    <tspan fill="#0052CC">PAY</tspan><tspan fill="#E11D48">TR</tspan>
+  </text>
+</svg>

@@ -1,0 +1,936 @@
+{
+  "checked_at": "2026-12-16",
+  "requested_release_window": {
+    "from": "2025-12-16",
+    "to": "2026-12-16"
+  },
+  "scope": "Coding and text-based support tickets; excludes image/audio generation, embeddings, safety-only and scientific models.",
+  "completeness": "Verified current catalog snapshot, not an exhaustive historical release archive. Release dates are not individually verified for every open-model entry. Availability and capabilities must be refreshed per account before enabling.",
+  "defaults": {
+    "provider": "groq",
+    "model": "qwen/qwen3.8-27b",
+    "model_status": "preview",
+    "allow_paid_fallback": false
+  },
+  "providers": [
+    {
+      "id": "groq",
+      "base_url": "https://api.groq.com/openai/v1",
+      "protocol": "openai_chat",
+      "key_url": "https://console.groq.com/keys",
+      "source": "https://console.groq.com/docs/models",
+      "free_limits_source": "https://console.groq.com/docs/rate-limits",
+      "free_limits": {
+        "rpm": 10,
+        "rpd": 100,
+        "tpm": 8000,
+        "tpd": 200000,
+        "scope": "organization per model; account-specific exceptions possible"
+      },
+      "models": [
+        {
+          "id": "qwen/qwen3.8-27b",
+          "billing": "free_tier_and_paid",
+          "status": "preview",
+          "input_usd_per_million": 0.8,
+          "output_usd_per_million": 4,
+          "tools": "documented",
+          "structured_output": "documented"
+        },
+        {
+          "id": "meta-models/muse-spark-open",
+          "billing": "enterprise_contract",
+          "status": "preview"
+        },
+        {
+          "id": "minimaxai/minimax-m2.7",
+          "billing": "enterprise_contract",
+          "status": "preview"
+        }
+      ],
+      "older_compatible_models": [
+        {
+          "id": "openai/gpt-oss-120b",
+          "billing": "free_tier_and_paid",
+          "status": "production",
+          "release_date": "2025-08-05",
+          "within_requested_window": false,
+          "input_usd_per_million": 0.33,
+          "output_usd_per_million": 0.71
+        },
+        {
+          "id": "openai/gpt-oss-20b",
+          "billing": "free_tier_and_paid",
+          "status": "production",
+          "release_date": "2025-08-05",
+          "within_requested_window": false,
+          "input_usd_per_million": 0.17,
+          "output_usd_per_million": 0.36
+        }
+      ]
+    },
+    {
+      "id": "deepseek",
+      "base_url": "https://api.deepseek.com",
+      "protocol": "openai_chat",
+      "key_url": "https://platform.deepseek.com/api_keys",
+      "source": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "models": [
+        {
+          "id": "deepseek-flash",
+          "served_version": "DeepSeek-V4.1-Flash-1214",
+          "billing": "paid",
+          "tools": "documented",
+          "structured_output": "JSON output documented",
+          "peak_input_usd_per_million": 0.3,
+          "peak_output_usd_per_million": 1.2,
+          "off_peak_input_usd_per_million": 0.15,
+          "off_peak_output_usd_per_million": 0.6
+        },
+        {
+          "id": "deepseek-v4-pro",
+          "served_version": "DeepSeek-V4-Pro-0813",
+          "billing": "paid",
+          "tools": "documented",
+          "structured_output": "JSON output documented",
+          "peak_input_usd_per_million": 1.32,
+          "peak_output_usd_per_million": 3.96,
+          "off_peak_input_usd_per_million": 0.66,
+          "off_peak_output_usd_per_million": 1.98
+        }
+      ]
+    },
+    {
+      "id": "openai",
+      "display_name": "OpenAI (ChatGPT)",
+      "base_url": "https://api.openai.com/v1",
+      "protocol": "openai_responses",
+      "source": "https://developers.openai.com/api/docs/models/all",
+      "pricing_source": "https://developers.openai.com/api/docs/pricing",
+      "models": [
+        {
+          "id": "gpt-6.3-astra",
+          "billing": "paid",
+          "status": "active_catalog",
+          "input_usd_per_million": 8,
+          "output_usd_per_million": 40,
+          "pricing_note": "Standard short context, excludes cache writes and tools."
+        },
+        {
+          "id": "gpt-6.2-astra",
+          "billing": "paid",
+          "status": "active_catalog",
+          "input_usd_per_million": 8,
+          "output_usd_per_million": 40,
+          "pricing_note": "Standard short context, excludes cache writes and tools."
+        },
+        {
+          "id": "gpt-6.2-sol",
+          "billing": "paid",
+          "status": "active_catalog",
+          "input_usd_per_million": 2,
+          "output_usd_per_million": 10,
+          "pricing_note": "Standard short context, excludes cache writes and tools."
+        },
+        {
+          "id": "gpt-6.1-terra",
+          "billing": "paid",
+          "status": "active_catalog",
+          "input_usd_per_million": 1,
+          "output_usd_per_million": 5,
+          "pricing_note": "Standard short context, excludes cache writes and tools."
+        },
+        {
+          "id": "gpt-6-luna",
+          "billing": "paid",
+          "status": "active_catalog",
+          "input_usd_per_million": 0.1,
+          "output_usd_per_million": 0.5,
+          "pricing_note": "Standard short context, excludes cache writes and tools."
+        },
+        {
+          "id": "gpt-6-astra",
+          "billing": "paid",
+          "status": "active_catalog",
+          "input_usd_per_million": 10,
+          "output_usd_per_million": 50,
+          "pricing_note": "Standard short context, excludes cache writes and tools."
+        },
+        {
+          "id": "gpt-6.1-sol",
+          "billing": "paid",
+          "status": "active_catalog",
+          "input_usd_per_million": 2,
+          "output_usd_per_million": 10,
+          "pricing_note": "Standard short context, excludes cache writes and tools."
+        },
+        {
+          "id": "gpt-6-sol",
+          "billing": "paid",
+          "status": "active_catalog",
+          "input_usd_per_million": 2,
+          "output_usd_per_million": 10,
+          "pricing_note": "Standard short context, excludes cache writes and tools."
+        },
+        {
+          "id": "gpt-5.6-sol",
+          "billing": "paid",
+          "status": "active_catalog",
+          "input_usd_per_million": 5,
+          "output_usd_per_million": 30,
+          "pricing_note": "Standard short context, excludes cache writes and tools."
+        },
+        {
+          "id": "gpt-5.6-terra",
+          "billing": "paid",
+          "status": "active_catalog",
+          "input_usd_per_million": 2,
+          "output_usd_per_million": 12,
+          "pricing_note": "Standard short context, excludes cache writes and tools."
+        },
+        {
+          "id": "gpt-5.6-luna",
+          "billing": "paid",
+          "status": "active_catalog",
+          "input_usd_per_million": 0.2,
+          "output_usd_per_million": 1.2,
+          "pricing_note": "Standard short context, excludes cache writes and tools."
+        },
+        {
+          "id": "gpt-5.5",
+          "billing": "paid",
+          "status": "active_catalog",
+          "input_usd_per_million": 5,
+          "output_usd_per_million": 30,
+          "pricing_note": "Standard short context, excludes cache writes and tools."
+        },
+        {
+          "id": "gpt-5.5-pro",
+          "billing": "paid",
+          "status": "active_catalog",
+          "input_usd_per_million": 30,
+          "output_usd_per_million": 180,
+          "pricing_note": "Standard short context, excludes cache writes and tools."
+        },
+        {
+          "id": "gpt-5.4",
+          "billing": "paid",
+          "status": "active_catalog",
+          "input_usd_per_million": 2.5,
+          "output_usd_per_million": 15,
+          "pricing_note": "Standard short context, excludes cache writes and tools."
+        },
+        {
+          "id": "gpt-5.4-pro",
+          "billing": "paid",
+          "status": "active_catalog",
+          "input_usd_per_million": 30,
+          "output_usd_per_million": 180,
+          "pricing_note": "Standard short context, excludes cache writes and tools."
+        },
+        {
+          "id": "gpt-5.4-mini",
+          "billing": "paid",
+          "status": "active_catalog",
+          "input_usd_per_million": 0.75,
+          "output_usd_per_million": 4.5,
+          "pricing_note": "Standard short context, excludes cache writes and tools."
+        }
+      ],
+      "deprecated_optional": [
+        {
+          "id": "gpt-5.3-codex",
+          "shutdown_date": "2027-04-01",
+          "billing": "paid"
+        },
+        {
+          "id": "gpt-5.4-nano",
+          "shutdown_date": "2027-04-01",
+          "billing": "paid"
+        }
+      ]
+    },
+    {
+      "id": "gemini",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+      "protocol": "openai_chat_or_native_gemini",
+      "key_url": "https://aistudio.google.com/api-keys",
+      "source": "https://aistudio.google.com/docs/models",
+      "pricing_source": "https://aistudio.google.com/docs/pricing",
+      "models": [
+        {
+          "id": "gemini-4-hydrogen",
+          "billing": "free_tier_and_paid",
+          "status": "stable_catalog",
+          "input_usd_per_million": 1.5,
+          "output_usd_per_million": 7.5,
+          "pricing_note": "Standard text pricing."
+        },
+        {
+          "id": "gemini-3.8-flash",
+          "billing": "free_tier_and_paid",
+          "status": "stable_catalog",
+          "input_usd_per_million": 0.75,
+          "output_usd_per_million": 3.75,
+          "pricing_note": "Rates through 2026-12-31; rise 2027-01-01."
+        },
+        {
+          "id": "gemini-3.6-flash",
+          "billing": "free_tier_and_paid",
+          "status": "stable_catalog",
+          "input_usd_per_million": 0.75,
+          "output_usd_per_million": 3.75,
+          "pricing_note": "Rates through 2026-12-31; rise 2027-01-01."
+        },
+        {
+          "id": "gemini-3.5-flash-lite",
+          "billing": "free_tier_and_paid",
+          "status": "stable_catalog",
+          "input_usd_per_million": 0.3,
+          "output_usd_per_million": 2.5,
+          "pricing_note": "Standard text pricing."
+        },
+        {
+          "id": "gemini-3.1-flash-lite",
+          "billing": "free_tier_and_paid",
+          "status": "stable_catalog",
+          "input_usd_per_million": 0.25,
+          "output_usd_per_million": 1.5,
+          "pricing_note": "Standard text pricing."
+        },
+        {
+          "id": "gemini-3-flash-preview",
+          "billing": "free_tier_and_paid",
+          "status": "preview",
+          "input_usd_per_million": 0.5,
+          "output_usd_per_million": 3,
+          "pricing_note": "Standard text pricing."
+        },
+        {
+          "id": "gemini-4-carbon",
+          "billing": "paid",
+          "status": "stable_catalog",
+          "input_usd_per_million": 4,
+          "output_usd_per_million": 20,
+          "pricing_note": "Standard text pricing."
+        },
+        {
+          "id": "gemini-4-neon",
+          "billing": "paid",
+          "status": "stable_catalog",
+          "input_usd_per_million": 3,
+          "output_usd_per_million": 15,
+          "pricing_note": "Standard text pricing."
+        },
+        {
+          "id": "gemini-3.1-pro-preview",
+          "billing": "paid",
+          "status": "preview",
+          "input_usd_per_million": 2,
+          "output_usd_per_million": 12,
+          "pricing_note": "Prompts up to 200k tokens."
+        },
+        {
+          "id": "gemini-3.1-pro-preview-customtools",
+          "billing": "paid",
+          "status": "preview",
+          "input_usd_per_million": 2,
+          "output_usd_per_million": 12,
+          "pricing_note": "Prompts up to 200k tokens."
+        }
+      ],
+      "specialized_optional": [
+        {
+          "id": "antigravity-preview-09-2026",
+          "protocol": "gemini_interactions",
+          "billing": "paid",
+          "purpose": "managed coding agent, separate integration"
+        },
+        {
+          "family": "Gemma 4",
+          "billing": "free_tier",
+          "exact_ids": "Discover through authenticated Models API; not hardcoded without verified callable IDs."
+        }
+      ]
+    },
+    {
+      "id": "nvidia",
+      "base_url": "https://integrate.api.nvidia.com/v1",
+      "protocol": "openai_chat",
+      "key_url": "https://build.nvidia.com",
+      "source": "https://integrate.api.nvidia.com/v1/models",
+      "terms_source": "https://docs.api.nvidia.com/nim/docs/faq",
+      "models": [
+        {
+          "id": "minimaxai/minimax-m3.1-flash",
+          "billing": "free_development_endpoint_trial_terms",
+          "status": "listed_in_live_models",
+          "release_date": null,
+          "tools": "verify per model; list metadata not complete",
+          "structured_output": "verify per model"
+        },
+        {
+          "id": "moonshotai/kimi-k3.1-pro",
+          "billing": "free_development_endpoint_trial_terms",
+          "status": "listed_in_live_models",
+          "release_date": null,
+          "tools": "verify per model; list metadata not complete",
+          "structured_output": "verify per model"
+        },
+        {
+          "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "billing": "free_development_endpoint_trial_terms",
+          "status": "listed_in_live_models",
+          "release_date": null,
+          "tools": "verify per model; list metadata not complete",
+          "structured_output": "verify per model"
+        },
+        {
+          "id": "nvidia/nemotron-3-ultra-550b-a55b",
+          "billing": "free_development_endpoint_trial_terms",
+          "status": "listed_in_live_models",
+          "release_date": null,
+          "tools": "verify per model; list metadata not complete",
+          "structured_output": "verify per model"
+        },
+        {
+          "id": "nvidia/nemotron-3.5-bolt-e4b",
+          "billing": "free_development_endpoint_trial_terms",
+          "status": "listed_in_live_models",
+          "release_date": null,
+          "tools": "verify per model; list metadata not complete",
+          "structured_output": "verify per model"
+        },
+        {
+          "id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+          "billing": "free_development_endpoint_trial_terms",
+          "status": "listed_in_live_models",
+          "release_date": null,
+          "tools": "verify per model; list metadata not complete",
+          "structured_output": "verify per model"
+        },
+        {
+          "id": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+          "billing": "free_development_endpoint_trial_terms",
+          "status": "listed_in_live_models",
+          "release_date": null,
+          "tools": "verify per model; list metadata not complete",
+          "structured_output": "verify per model"
+        },
+        {
+          "id": "poolside/laguna-xs-2.1",
+          "billing": "free_development_endpoint_trial_terms",
+          "status": "listed_in_live_models",
+          "release_date": null,
+          "tools": "verify per model; list metadata not complete",
+          "structured_output": "verify per model"
+        },
+        {
+          "id": "qwen/qwen4-35b-a3b",
+          "billing": "free_development_endpoint_trial_terms",
+          "status": "listed_in_live_models",
+          "release_date": null,
+          "tools": "verify per model; list metadata not complete",
+          "structured_output": "verify per model"
+        },
+        {
+          "id": "stepfun-ai/step-5-preview",
+          "billing": "free_development_endpoint_trial_terms",
+          "status": "listed_in_live_models",
+          "release_date": null,
+          "tools": "verify per model; list metadata not complete",
+          "structured_output": "verify per model"
+        },
+        {
+          "id": "thinkingmachines/inkling-2-mini",
+          "billing": "free_development_endpoint_trial_terms",
+          "status": "listed_in_live_models",
+          "release_date": null,
+          "tools": "verify per model; list metadata not complete",
+          "structured_output": "verify per model"
+        },
+        {
+          "id": "thinkingmachines/inkling-2-small",
+          "billing": "free_development_endpoint_trial_terms",
+          "status": "listed_in_live_models",
+          "release_date": null,
+          "tools": "verify per model; list metadata not complete",
+          "structured_output": "verify per model"
+        },
+        {
+          "id": "z-ai/glm-5.3-flash",
+          "billing": "free_development_endpoint_trial_terms",
+          "status": "listed_in_live_models",
+          "release_date": null,
+          "tools": "verify per model; list metadata not complete",
+          "structured_output": "verify per model"
+        }
+      ],
+      "specialized_optional": [
+        {
+          "id": "nvidia/nemotron-3.5-decision-8b",
+          "purpose": "ticket classification only",
+          "endpoint": "/v1/decisions or /v1/systemone"
+        },
+        {
+          "id": "perplexity-ai/pplx-decider-v1.3",
+          "purpose": "ticket classification only",
+          "endpoint": "/v1/decisions or /v1/systemone"
+        }
+      ],
+      "exclusions": [
+        {
+          "id": "deepseek-ai/deepseek-v4.1-flash",
+          "reason": "Free hosted endpoint deprecated; self-host download remains."
+        }
+      ]
+    },
+    {
+      "id": "ollama",
+      "mode": "local",
+      "base_url": "http://localhost:11434/v1",
+      "discovery_url": "http://localhost:11434/api/tags",
+      "protocol": "openai_chat_or_native_ollama",
+      "source": "https://ollama.com/search?c=tools&o=newest",
+      "billing_note": "No Ollama per-token service charge for local inference; hardware, power, hosting and individual model licenses apply. Downloaded tags must be discovered on target host.",
+      "models": [
+        {
+          "id": "qwen4:35b-a3b",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "qwen3.8:27b",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "qwen3.8-flash-next",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "qwen3.6",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "qwen3.5",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "qwen3-coder-next",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "gemma4:e2b",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "gemma4:e4b",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "gemma4:12b",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "gemma4:26b",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "gemma4:31b",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "flint-1.1",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "flint",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "ripple-preview",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "inkling-2-mini",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "mimo-v2.6",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "lfm3",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "lfm2.5",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "lfm2.5-thinking",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "glm-4.7-flash",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "nemotron-3.5-bolt",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "nemotron-3.5-super",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "nemotron-3.5-lightning",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "nemotron-cascade-2",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "nemotron3",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "nemotron-3-super",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "muse-glimmer",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "laguna-s-2.1",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "laguna-xs-2.1",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "laguna-xs.2",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "ornith-1.5",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "ornith",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "north-mini-code-1.0",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "mistral-medium-3.5",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        },
+        {
+          "id": "granite4.1",
+          "billing": "local_compute",
+          "status": "catalog_candidate",
+          "release_date": null,
+          "release_window_verification": "Individual release date not verified; recent catalog update alone does not establish a new release."
+        }
+      ],
+      "specialized_optional": [
+        {
+          "id": "functiongemma:270m",
+          "purpose": "function routing, not direct conversational answer generation"
+        },
+        {
+          "id": "tev1",
+          "purpose": "classification and decisions"
+        },
+        {
+          "id": "nimble",
+          "purpose": "classification and decisions"
+        }
+      ]
+    },
+    {
+      "id": "ollama",
+      "mode": "cloud",
+      "base_url": "https://ollama.com/v1",
+      "discovery_url": "https://ollama.com/api/tags",
+      "protocol": "openai_chat_or_native_ollama",
+      "source": "https://ollama.com/api/tags",
+      "pricing_source": "https://ollama.com/pricing",
+      "models": [
+        {
+          "id": "mimo-v2.6-flash",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "kimi-k3.1-pro",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "nemotron-3-ultra",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "deepseek-v4-pro:0813",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "deepseek-v4.1-flash",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "deepseek-v4.1-flash:1017",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "deepseek-v4.1-flash:1214",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "minimax-m3.1-flash",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "kimi-k2.7-code",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "mistral-large-4",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "kimi-k2.6",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "glm-5.3-flash",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "mimo-v2.6-pro",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "glm-5.4",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "minimax-m3",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "beam",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "glm-5.2",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "glm-5.3",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "gemma4:31b",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "muse-spark-open",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "ergo",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "nemotron-3-super",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "inkling-2-small",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "kimi-k3",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        },
+        {
+          "id": "hy4",
+          "billing": "paid",
+          "status": "listed_in_live_models",
+          "structured_output": "Cloud structured outputs not supported per docs. Tools support varies."
+        }
+      ],
+      "specialized_optional": [
+        {
+          "id": "clef:27b",
+          "purpose": "ticket classification only",
+          "billing": "paid"
+        }
+      ]
+    }
+  ],
+  "implementation_notes": [
+    "No API keys collected or paid generation calls made.",
+    "Default provider is Groq. Default model is preview; choose stable OSS only with an explicit exception to the one-year release filter.",
+    "Do not infer billing, release date, tools or schema support from a Models API ID alone.",
+    "GPT-6 tool calling uses Responses API; OpenAI-compatible Chat Completions is insufficient for those tool workflows.",
+    "Ticket integration needs backend functions and knowledge context; API keys alone do not connect ticket storage.",
+    "Do not automatically move free traffic to paid providers without an explicit configured budget.",
+    "Ollama local localhost refers to the website backend host, not the visitor's PC."
+  ]
+}

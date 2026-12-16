@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="140" height="44" viewBox="0 0 140 44" role="img" aria-label="Adyen">
+  <title>Adyen</title>
+  <rect x="1" y="1" width="138" height="42" rx="10" fill="#0ABF53" stroke="#059669" stroke-width="1" />
+  <g transform="translate(18, 10) scale(1.0)">
+    <path d="M4.5 15.8C4.5 12.6 6.8 10.6 10.2 10.6H14.0V9.7C14.0 8.2 12.9 7.4 11.1 7.4C9.5 7.4 8.2 7.9 7.2 8.7L5.8 6.0C7.3 4.8 9.3 4.2 11.7 4.2C15.5 4.2 17.8 6.1 17.8 9.8V19.2H14.2V17.4C13.1 18.7 11.4 19.5 9.4 19.5C6.5 19.5 4.5 17.9 4.5 15.8ZM14.0 14.3V13.1H10.7C9.0 13.1 8.2 13.8 8.2 14.9C8.2 16.0 9.1 16.7 10.5 16.7C12.5 16.7 14.0 15.7 14.0 14.3Z" fill="#FFFFFF" />
+  </g>
+  <text x="48" y="29" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="22" font-weight="800" letter-spacing="-0.8">adyen</text>
+</svg>

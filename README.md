@@ -1,0 +1,344 @@
+<p align="center">
+  <img src="frontend/public/brand/openix-logo-light.svg" alt="OpenIX — Open Source IXP Manager & Modern Internet Exchange Platform" width="320" />
+</p>
+
+<h1 align="center">OpenIX — Open Source IXP Manager &amp; Modern Internet Exchange (IXP) Platform</h1>
+
+<p align="center">
+  <strong>A modern, carrier-neutral <em>Open Source IXP Manager</em> and drop-in alternative to legacy IXP Manager — built with React 18 &amp; FastAPI for Internet Exchange Points (IXPs). Ships with BIRD / FRR Route Server automation, RPKI ROA validation, Euro-IX IX-F v1.0 JSON export, PeeringDB OAuth2, BGP Looking Glass, 1 Gbps Speed Test with Live Route Map, automated PDF Interconnection Agreements, 104-model AI / MCP NOC automation, Grade-A SEO/Agentic Search, and 30 European languages.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/openix-platform/OpenIX/releases/latest"><img src="https://img.shields.io/badge/Version-5.2.0-047857?style=for-the-badge" alt="OpenIX v5.2.0 Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GNU%20GPL%20v3.0-0284c7?style=for-the-badge" alt="GNU GPL v3.0 License" /></a>
+  <img src="https://img.shields.io/badge/Open%20Source-IXP%20Manager-0f172a?style=for-the-badge" alt="Open Source IXP Manager" />
+  <img src="https://img.shields.io/badge/Euro--IX-IX--F%20v1.0-047857?style=for-the-badge" alt="Euro-IX IX-F v1.0" />
+  <img src="https://img.shields.io/badge/Languages-30%20European-10b981?style=for-the-badge" alt="30 European Languages" />
+  <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-4f46e5?style=for-the-badge" alt="MCP JSON-RPC 2.0" />
+  <img src="https://img.shields.io/badge/Agentic-4%2F4%20ARD%20%2B%20llms.txt-0d9488?style=for-the-badge" alt="4/4 Agentic Discovery" />
+</p>
+
+<p align="center">
+  <a href="#quick-start-1-command-docker--podman-deployment">Quick Start</a> •
+  <a href="#supported-virtual-pos--payment-providers-v52">Virtual POS</a> •
+  <a href="#openix-vs-legacy-ixp-manager--feature-comparison">IXP Manager Comparison</a> •
+  <a href="#visual-walkthrough-light--dark-mode">Screenshots (65)</a> •
+  <a href="#migrating-from-legacy-ixp-manager">Migrate from IXP Manager</a> •
+  <a href="docs/INSTALLATION.md">Documentation</a>
+</p>
+
+---
+
+
+## Supported Virtual POS & Payment Providers (v5.2)
+
+OpenIX **v5.2.0** introduces an optional (**default OFF**), multi-tenant **Commerce, Billing & Automated IX Delivery** suite where every IXP operator collects directly into their own merchant account (OpenIX is never a shared treasury or payment intermediary). Provider eligibility is strictly enforced by **merchant incorporation country × account capability × invoice currency** (verified against official docs `2026-12-16`):
+
+<p align="center">
+  <img src="frontend/public/brand/pos/stripe.svg" alt="Stripe Embedded Checkout & Elements" height="44" />&nbsp;
+  <img src="frontend/public/brand/pos/paypal.svg" alt="PayPal Advanced Checkout & Card Fields" height="44" />&nbsp;
+  <img src="frontend/public/brand/pos/iyzico.svg" alt="iyzico Checkout Form iframe (Turkey)" height="44" />&nbsp;
+  <img src="frontend/public/brand/pos/paytr.svg" alt="PayTR iFrame API (Turkey)" height="44" />&nbsp;
+  <img src="frontend/public/brand/pos/mollie.svg" alt="Mollie Components (EEA / UK / CH)" height="44" />&nbsp;
+  <img src="frontend/public/brand/pos/adyen.svg" alt="Adyen Web Drop-in (Global / EU)" height="44" />
+</p>
+
+- **Turkey-Incorporated Operators (`TR`):** **iyzico** Checkout Form iframe & **PayTR** iFrame API (+ optional manual Bank Wire). Stripe and PayPal are strictly blocked for `TR` legal entities per official provider availability.
+- **European & Global Operators (`EEA / UK / CH / US / Global`):** **Stripe** Embedded Checkout/Elements, **PayPal** Advanced Checkout/Card Fields, **Mollie** Components, and **Adyen** Web Drop-in (+ optional Bank Wire; `Checkout.com` & `Direct Bank POS` adapter interfaces remain hidden until officially verified).
+- **Zero-Trust Payment Architecture:** Encrypted secret vault at rest (PBKDF2-HMAC-SHA256 + Encrypt-then-MAC), zero PAN/CVV storage/logging, 9-step sandbox-vs-live setup wizard (`Tested` ≠ `Live Ready`), authoritative server webhook + status verification, idempotent duplicate/out-of-order guards, and concurrent dual-payment overpayment reconciliation.
+
+## What's New in v5.2.0 — Multi-Tenant Commerce, Virtual POS, Auto IX Delivery, +7/+30 Dunning, MCP v2 & Authentic Router/OS Logos
+
+- **Multi-Tenant Store, Quotes, 30-Day Trials & Integer Decimal Billing (Default OFF):** Supports `ix_port`, `ix_vlan`, `capacity_upgrade` (with clear Physical Port Speed vs Service Rate Limit separation — e.g. `60 Gbit/s` service rate limit on 100G optic), and `ip_transit`; `Fixed`, `Quote` (immutable snapshot), `Free` (enforces contract & inventory), and `Trial` (`100 Mbit/s / 30d`, no card, 1 per ASN, clock starts only on delivery); atomic VLAN/IP/port reservation locks; integer minor-unit `Decimal` tax math; distinct **Internal Invoice PDF**, **Payment Receipt PDF**, and **Official e-Document** status.
+- **Automated IX VLAN Provisioning, IPv4/IPv6 QA & Deduplicated NOC Tickets:** 5-gate pre-flight verification, config diff + rollback plan, idempotent retry without re-allocating resources, independent IPv4 & IPv6 quality checks with configurable per-PoP thresholds (`Not Configured` when unset), zero-prefix routing policy respect, and strictly **one deduplicated `[SVC-{id}]` NOC ticket** per service.
+- **Dry-Run +7d Suspend / +30d Cancel Dunning Engine (Default OFF):** Operator timezone aware, disputed-invoice freeze, authorized deferrals, single-service blast-radius check (never touches shared trunks, other members, physical switch ports, or global BGP), resource-preserving suspend + safe reactivation on payment, immutable accounting ledger, and post-cancel late-payment protection.
+- **Opt-In Scoped MCP Bridge v2 (`/api/v1/mcp/v2` — Default OFF):** Dedicated `read_only` NOC service identities with PoP/ASN/CIDR allowlists, token rotation/revocation, prompt-injection envelopes, ready-to-copy client profiles for **Antigravity, Codex, Claude Code, NVIDIA, DeepSeek, and Ollama (via MCP bridge client)**, member router narrow-template consent (zero raw SSH), bridge heartbeat alerts, and time-bounded redacted Debug Mode.
+- **Authentic Router / OS Brand Logos (`/members`, `/peering-matrix`, `/lg`):** Crisp, unmistakable vector brand marks for **Linux (Tux Penguin)**, **Ubuntu**, **Debian**, **FreeBSD**, **OPNsense**, **pfSense**, **Rocky Linux**, **AlmaLinux**, **Alpine**, **MikroTik**, **Cisco (9-bar Golden Gate)**, **Juniper**, **Arista**, **Huawei (8-petal fan)**, **Proxmox VE**, **Fortinet**, **Ubiquiti**, **NVIDIA**, and more.
+- **30/30 European Language CI Parity:** Automated `scripts/check_i18n_completeness.py` + GitHub Actions CI verifying **2,036 keys/locale** (`0` missing, `0` empty, `0` mojibake across all 30 European languages). Full architecture, operator/member runbook, and 20-suite test report in [`docs/COMMERCE_ARCHITECTURE_AND_PLAN.md`](docs/COMMERCE_ARCHITECTURE_AND_PLAN.md), [`docs/COMMERCE_OPERATOR_AND_MEMBER_GUIDE.md`](docs/COMMERCE_OPERATOR_AND_MEMBER_GUIDE.md), and [`docs/COMMERCE_TEST_AND_ROLLOUT_REPORT.md`](docs/COMMERCE_TEST_AND_ROLLOUT_REPORT.md).
+
+## What's New in v5.0.0 & v5.1.0 — Surpassing Legacy IXP Manager & Alice-LG
+
+- **Alice-LG / Birdseye-Grade Route Server Looking Glass (`/lg`, `/lg/:router`):** Multi-RS router selector (`RS1 IPv4/IPv6`, `RS2 IPv4/IPv6`, `RIPE NCC Global RIS`), live BGP neighbor/protocol tables with **Automatic Router / OS Vendor Fingerprinting** (22 emblems: MikroTik, Proxmox, Ubuntu, Debian, Cisco, Juniper, Arista, Huawei, VyOS, etc.) & MANRS badges, clickable **Accepted / Filtered / All** route inspection, **Euro-IX RFC 8092 Large BGP Community Decoder** with `1101:1–15` Reject Reason banners, cross-RS search, and a **5-Vendor Interactive BGP Communities & RTBH (RFC 7999) Config Builder** (`BIRD 2`, `FRR`, `MikroTik`, `Cisco IOS-XR`, `Juniper Junos`).
+- **4-Tier Carrier Statistics Hub (`/statistics/{ixp,infrastructure,vlan,location,member}`):** Simultaneous **2×2 Day / Week / Month / Year** traffic graphs, `Bits (bps) | Packets (pps) | Errors (err/s)`, `All | IPv4 | IPv6` filtering, dual **95th Percentile In & Out** reference lines, capacity utilization, and 1-click **CSV & HiDPI PNG export**.
+- **Admin-Toggleable RIPEstat Intelligence Suite (10 Official RIPE NCC Modules — DEFAULT OFF):** `AS Overview`, `Announced Prefixes`, `ASN Neighbours`, `BGP / IRR / RPKI Hijack Auditor`, `RIS Looking Glass`, `Routing Status`, `BGP Updates`, `RPKI History`, `Abuse & Geolocation`, and `RIPE Atlas & Country Stats` backed by a **2-tier L1 LRU + SQLite persistent cache**. Strictly disabled by default for zero UI clutter until an admin enables individual modules.
+- **18-Point IXP Readiness & Health Check + Grade (A+–F) + A–Z Operator Guide (`/health-check` & `/admin/health-check`):** Live external verification of **MANRS**, **PeeringDB API**, **Euro-IX IXPDB**, **IX-F v1.0 schema compliance**, **AS112 Reverse-DNS Sinkhole**, redundant RS1/RS2, RPKI/IRR hygiene, IPv6 adoption, active member count, switch telemetry, DNS SPF/DMARC, and HTTPS/TLS — complete with expandable Markdown explanations and an admin-only **A–Z Operator Setup Manual** across all 30 European languages.
+- **Automated Letter of Authorization (LOA) PDF Generator & Patch Panel CRUD:** 1-click ReportLab Unicode PDF LOA issuance with embedded verification QR code directly from Patch Panels and Member Detail (`/customer/detail/:id`).
+- **Closed-Registration Active-Member Auth (`as{asn}`) & Interactive Notification Center:** Support for invite-only / active IX port & transit member sign-in via PeeringDB OAuth2 OR auto-generated `as{asn}` username/email + password (with 1-click admin credential provisioning), plus clickable Notification Detail Modals with direct deep-links (`Go to Related Page`) and individual/bulk delete.
+- **100/100 Grade-A PageSpeed & 4/4 Agentic Browsing (`/.well-known/ard.json`):** Zero render-blocking CSS (inline critical stylesheet), official **ARD v0.91 manifest (`/.well-known/ard.json` + `Agentmap:` + `Link: rel="ard"`)**, WCAG AA contrast & 28px+ touch targets, HSTS/COOP/CSP security headers, `/llms.txt`, `/llms-full.txt`, `/.well-known/agent-card.json`, and 30-language `/sitemap.xml`.
+
+## Why Choose OpenIX as Your Open Source IXP Manager?
+
+Network operators searching for an **open source IXP manager** or a modern alternative to legacy PHP-based **IXP Manager** platforms deserve fast, secure, single-container infrastructure software. **OpenIX** replaces brittle multi-service PHP/Laravel/MRTG monoliths with a unified, container-native **React 18 + FastAPI** architecture that deploys in under 2 minutes with a guided Setup Wizard, strict **PeeringDB OAuth2** verified onboarding, real-time switch polling (MikroTik RouterOS SSH/REST & SNMP v2c), **BGP Route Server configuration (BIRD / FRR / OpenBGPD)**, **Euro-IX IX-F v1.0** export feeds, and **MANRS** routing security verification.
+
+### Core Capabilities at a Glance
+
+| Category | Built-In OpenIX v4.0 Capabilities |
+| :--- | :--- |
+| **Visual Page Builder & 4 Themes** | Elementor-style 3-pane Kanban drag-and-drop builder, 4 distinct Homepage Theme Models (*Editorial Slider, Swiss Enterprise, Bento Modern, Minimal Carrier*), custom `/p/:slug` pages, dynamic Mega-Menu & Footer designer, Light/Dark mode, and full 30-language i18n. |
+| **Speed Test & ASN Nodes** | Wire-speed multi-stream Download/Upload, RFC 3550 Jitter, Min/Avg/Median/P95/P99 RTT, Packet Loss, Loaded Latency & **Bufferbloat Grading (A+–D)**, MikroTik RouterOS `/ping` & `/tool bandwidth-test` probes, plus a **1-Line Bash Agent** allowing verified ASN members to host their own Speed Test VPS nodes. |
+| **Global PDF Contracts Studio** | Auto-populated multi-page ReportLab **Interconnection Agreement PDFs** (13 global clauses + Annex A: Parties, Technical Parameters & Dual Signatures), 26 dynamic `{variable}` pills, Theme-Matched or Classic Legal PDF styles, member signed PDF upload, and Admin **Approve & Activate IX Port** workflow. |
+| **104-Model AI & MCP Orchestrator** | Preloaded December 2026 104-model catalog (**Groq default `qwen/qwen3.8-27b`**, Google Gemini, DeepSeek, OpenAI ChatGPT, NVIDIA Build, Ollama Local & Cloud) with Free/Paid/Local/Trial badges, redundant failover providers, **atomic ticket collision locks**, per-customer persistent memory, **Multi-Agent Debate**, **MCP JSON-RPC 2.0 (`/api/v1/mcp`)** with ready-to-copy prompts for **Antigravity, Claude, Codex & DeepSeek**, and automated port delivery emails with initial Ping/Jitter tables. |
+| **Public Member Network Cards** | Customizable `/u/:slug` operator showcase cards with **PNG/JPG/WEBP/GIF/MP4** cover banners, separate Light & Dark company logos, MANRS shimmer badges, live traffic metrics, and **10 granular visibility switchers**. |
+| **Zero-Spoofing Security & Auth** | Mandatory **PeeringDB OAuth2** onboarding with automatic org/ASN/AS-SET sync, **WHOIS/RDAP 6-Digit Email OTP** ASN ownership verification, **Google Authenticator (TOTP) + Email 6-Digit 2FA**, adaptive flood CAPTCHA, and strict **Monitoring Ownership Isolation** (members can only embed graphs for their own verified ASNs). |
+| **Modular Packages & Auto-Updater** | GitHub Releases version checker with Admin top notification banner, English release changelog viewer, Auto-Update toggle, and 6 toggleable **Modular Feature Packages**. |
+
+---
+
+## Visual Walkthrough (Light & Dark Mode)
+
+> All screenshots below are captured from a clean OpenIX v4.0 instance using RFC 5398 documentation ASNs (`AS64512`–`AS64518`) and RFC 5737 documentation prefixes (`192.0.2.0/24`, `2001:db8::/64`).
+
+### 1. Public Homepage — 4 Built-In Theme Models & Dark Mode
+| Editorial Slider (Light) | Editorial Slider (Dark) |
+| :---: | :---: |
+| ![Editorial Light](docs/screenshots/03-homepage-editorial-light.png) | ![Editorial Dark](docs/screenshots/03-homepage-editorial-dark.png) |
+
+| Swiss Corporate Grid | Bento Modern Showcase | Minimal Carrier Dark |
+| :---: | :---: | :---: |
+| ![Swiss Enterprise](docs/screenshots/04-homepage-swiss-light.png) | ![Bento Modern](docs/screenshots/04-homepage-bento-light.png) | ![Minimal Carrier](docs/screenshots/04-homepage-minimal-dark.png) |
+
+---
+
+### 2. Guided Setup Wizard & Illustrated PeeringDB OAuth2 Setup Guide
+| Setup Wizard (Light) | PeeringDB OAuth2 Illustrated Guide |
+| :---: | :---: |
+| ![Setup Wizard](docs/screenshots/01-setup-wizard-light.png) | ![PeeringDB Guide](docs/screenshots/02-setup-peeringdb-guide-light.png) |
+
+| Member Sign-In (PeeringDB OAuth2 · Light) | Member Sign-In (PeeringDB OAuth2 · Dark) |
+| :---: | :---: |
+| ![Login Light](docs/screenshots/05-login-peeringdb-light.png) | ![Login Dark](docs/screenshots/05-login-peeringdb-dark.png) |
+
+---
+
+### 3. Member Portal — Dashboard, Peering Matrix & Speed Test
+| Operator Dashboard (Light) | Operator Dashboard (Dark) |
+| :---: | :---: |
+| ![Member Dashboard Light](docs/screenshots/06-member-dashboard-light.png) | ![Member Dashboard Dark](docs/screenshots/06-member-dashboard-dark.png) |
+
+| Interactive Peering Matrix (Light) | Speed Test & Router Probe (Dark) |
+| :---: | :---: |
+| ![Peering Matrix](docs/screenshots/07-member-peering-matrix-light.png) | ![Speed Test Dark](docs/screenshots/08-member-speedtest-dark.png) |
+
+---
+
+### 4. Public Member Network Cards, Profile Studio, PDF Contracts & Support Tickets
+| Public Member Network Card (Light) | Public Member Network Card (Dark) |
+| :---: | :---: |
+| ![Public Card Light](docs/screenshots/10-member-public-card-light.png) | ![Public Card Dark](docs/screenshots/10-member-public-card-dark.png) |
+
+| Member Profile Studio (Light/Dark Logos, Cover, WHOIS ASN, 1-Line SpeedTest Node) | Member Interconnection Agreement PDF Portal |
+| :---: | :---: |
+| ![Profile Studio](docs/screenshots/09-member-profile-studio-light.png) | ![Member Contracts](docs/screenshots/11-member-contracts-pdf-light.png) |
+
+| Live NOC Tickets with PNG/PDF Attachments (Light) | Live NOC Tickets with PNG/PDF Attachments (Dark) |
+| :---: | :---: |
+| ![Tickets Light](docs/screenshots/12-member-tickets-attachments-light.png) | ![Tickets Dark](docs/screenshots/12-member-tickets-attachments-dark.png) |
+
+---
+
+### 5. Dedicated Admin Control Plane — Page Builder, Contracts Studio, AI/MCP & Updater
+| Admin Overview (Dark) | Visual Page Builder Studio (Light) |
+| :---: | :---: |
+| ![Admin Overview Dark](docs/screenshots/13-admin-overview-dark.png) | ![Page Builder Light](docs/screenshots/14-admin-page-builder-light.png) |
+
+| Interconnection Agreements & PDF Contract Studio | Switches, Ports & Hardware Telemetry |
+| :---: | :---: |
+| ![Admin Contracts](docs/screenshots/16-admin-contracts-studio-light.png) | ![Admin Switches](docs/screenshots/15-admin-switches-ports-dark.png) |
+
+| 104-Model AI Orchestrator Studio (Dark) | Native MCP JSON-RPC 2.0 & AI Prompts (Dark) |
+| :---: | :---: |
+| ![AI MCP Studio Dark](docs/screenshots/17-admin-ai-mcp-studio-dark.png) | ![MCP Prompts Dark](docs/screenshots/17b-admin-ai-mcp-prompts-dark.png) |
+
+| System Updates & 8 Modular Feature Packages (Light) | Admin Speed Test & Node Fleet (Light) |
+| :---: | :---: |
+| ![Updates & Packages](docs/screenshots/18-admin-updates-packages-light.png) | ![Admin Speed Test](docs/screenshots/19-admin-settings-speedtest-light.png) |
+
+---
+
+### 6. v5.0 & v5.1 Carrier-Grade Operations — Looking Glass, 4-Tier Statistics, RIPEstat & IXP Health Check
+| Route Server Looking Glass (Alice-LG / Birdseye · Dark) | 4-Tier Carrier Statistics Hub (2×2 Graphs · Dark) |
+| :---: | :---: |
+| ![Route Server LG Dark](docs/screenshots/21-lg-route-server-dark.png) | ![4-Tier Statistics Dark](docs/screenshots/22-statistics-4tier-dark.png) |
+
+| 5-Vendor BGP Communities & RTBH Builder (Dark) | Admin RIPEstat Intelligence (10 Modules · Default OFF · Dark) |
+| :---: | :---: |
+| ![BGP Communities Builder Dark](docs/screenshots/23-communities-rtbh-dark.png) | ![Admin RIPEstat Dark](docs/screenshots/24-admin-ripestat-dark.png) |
+
+| 18-Point IXP Health Check & Grade A+–F + A–Z Guide (Light) | Rich Tabbed Member Detail & LOA PDF (Dark) |
+| :---: | :---: |
+| ![IXP Health Check Light](docs/screenshots/25-admin-health-check-light.png) | ![Member Detail v5 Dark](docs/screenshots/26-member-detail-v5-dark.png) |
+
+---
+
+### 7. v5.2 Multi-Tenant Commerce, 9-Step Virtual POS Wizard, +7/+30 Dunning, MCP v2 & Authentic Router/OS Logos
+| 9-Step Virtual POS & Payment Setup Wizard (Dark) | Authentic Linux / MikroTik / Cisco / Juniper / Arista / Huawei Logos (Dark) |
+| :---: | :---: |
+| ![Admin Payment Wizard Dark](docs/screenshots/27-admin-commerce-wizard-dark.png) | ![Authentic Router Logos Dark](docs/screenshots/31-members-authentic-router-logos-dark.png) |
+
+| Unified Member Store, Invoices & Port Provisioning (Dark) | +7d/+30d Dunning Dry-Run & Opt-In MCP Bridge v2 (Light) |
+| :---: | :---: |
+| ![Member Commerce Store Dark](docs/screenshots/30-member-store-dark.png) | ![Admin Dunning & MCP Light](docs/screenshots/28-admin-commerce-dunning-light.png) |
+
+---
+
+## OpenIX vs. Legacy IXP Manager — Feature Comparison
+
+| Capability | OpenIX v5.2 (Open Source IXP Manager) | Legacy IXP Manager |
+| :--- | :---: | :---: |
+| **Stack & Architecture** | React 18 SPA + FastAPI (Single Container) | PHP / Laravel + MySQL + MRTG/RRD |
+| **1-Command Docker / Podman Setup Wizard** | Yes (Interactive Wizard + Custom Port) | Manual Ansible / Multi-Service Config |
+| **Route Server Looking Glass + RFC 8092 Community Decoder + 5-Vendor RTBH Builder** | Yes (Multi-RS, Accepted/Filtered, Reject Reasons, Router Vendor Badges) | Separate Birdseye Add-On Only |
+| **4-Tier Statistics (IXP / Switch / VLAN / Facility / Member, 2×2 Day–Year, CSV/PNG)** | Yes (Bits/Packets/Errors, Dual 95th Pct In & Out) | Separate Grapher / MRTG Setup |
+| **18-Point IXP Health Check (MANRS, PeeringDB, Euro-IX, AS112, DNS) + Grade + A–Z Guide** | Yes (Live External API/DNS Audit + 30-Lang Guide) | None |
+| **Admin-Toggleable RIPEstat Intelligence Suite (10 Official RIPE NCC Modules)** | Yes (2-Tier Cache, Hijack/IRR Auditor, Default OFF) | None |
+| **Automated LOA PDF Generator & Interconnection Agreements** | Yes (ReportLab DejaVu UTF-8 + QR Verification + Approval) | Manual External Process |
+| **Automatic Peer Router / OS Vendor Fingerprinting (22 Emblems)** | Yes (ARP/LLDP/MNDP + IEEE OUI: Proxmox, MikroTik, Cisco, Ubuntu...) | None |
+| **Visual Drag-and-Drop Page Builder + 4 Themes + 30 European Languages** | Yes (3-Pane Kanban + Dark/Light + Persistent Flag Picker) | English Only / Light Only |
+| **Built-In 1 Gbps Speed Test + Live Route Map + 1-Line VPS Agent** | Yes (30s, Bufferbloat, Auto NIC Uplink, RouterOS) | None |
+| **Multi-Agent AI (104 Models) & MCP JSON-RPC 2.0** | Yes (Groq Default, Failover, Locks, Debate, MCP) | None |
+| **Grade-A PageSpeed & 4/4 Agentic Browsing (`/.well-known/ard.json`, `/llms.txt`)** | Yes (Inline Critical CSS, SSR Boot, ARD v0.91, JSON-LD) | None |
+| **PeeringDB OAuth2 + Closed-Reg Active-Member `as{asn}` Login + WHOIS OTP** | Yes (Mandatory Verified Onboarding + 1-Click ASN Login) | Partial |
+| **Interactive Notification Center (Detail Modal, Deep-Link, Delete) & Public Cards** | Yes (`/u/:slug` GIF/MP4 + Switchers + Clickable Alerts) | Static Member Table |
+| **Euro-IX IX-F v1.0 Export, RPKI ROA & MANRS Badges** | Yes (`/ixf-members.json`, ASN Audit & Live MANRS) | Yes |
+
+---
+
+## Migrating from Legacy IXP Manager
+
+Switching an existing Internet Exchange from legacy **IXP Manager** to **OpenIX** takes minutes:
+1. Deploy OpenIX with the single Docker/Podman command below and complete `/setup`.
+2. Open **Admin → Members & ASN → Import** and import your existing exchange directory directly from **Euro-IX IX-F JSON** (`/ixf-members.json`) or **PeeringDB IX ID** in one click.
+3. Connect your switches (SNMP v2c or MikroTik RouterOS SSH/REST) and enable **PeeringDB OAuth2** so existing peers can sign in immediately with zero manual password resets.
+4. Point Euro-IX IXPDB to your new `/ixf-members.json` endpoint — OpenIX outputs strict **IX-F Member Export Schema v1.0**.
+
+---
+
+## System Requirements & Supported Operating Systems
+
+OpenIX is packaged as a lightweight, zero-legacy container (**React 18 + FastAPI + SQLite WAL**) and runs smoothly on any modern Linux server, virtual machine, or bare-metal IXP management node (`x86_64 / amd64` and `ARM64 / aarch64`).
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Ubuntu-22.04%20%2F%2024.04%20LTS-E95420?style=for-the-badge&logo=ubuntu&logoColor=white" alt="Ubuntu 22.04 / 24.04 LTS" />
+  <img src="https://img.shields.io/badge/Debian-11%20%2F%2012%20%2F%2013-A81D33?style=for-the-badge&logo=debian&logoColor=white" alt="Debian 11 / 12 / 13" />
+  <img src="https://img.shields.io/badge/Rocky%20Linux-9%2B-10B981?style=for-the-badge&logo=rockylinux&logoColor=white" alt="Rocky Linux 9+" />
+  <img src="https://img.shields.io/badge/AlmaLinux-9%2B-0F4266?style=for-the-badge&logo=almalinux&logoColor=white" alt="AlmaLinux 9+" />
+  <img src="https://img.shields.io/badge/RHEL-9%2B-EE0000?style=for-the-badge&logo=redhat&logoColor=white" alt="Red Hat Enterprise Linux 9+" />
+  <img src="https://img.shields.io/badge/Fedora%20Server-40%2B-51A2DA?style=for-the-badge&logo=fedora&logoColor=white" alt="Fedora Server 40+" />
+  <img src="https://img.shields.io/badge/Alpine%20Linux-3.19%2B-0D597F?style=for-the-badge&logo=alpinelinux&logoColor=white" alt="Alpine Linux 3.19+" />
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Docker-24%2B-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker 24+" />
+  <img src="https://img.shields.io/badge/Podman-4.5%2B-892CA0?style=flat-square&logo=podman&logoColor=white" alt="Podman 4.5+" />
+  <img src="https://img.shields.io/badge/NGINX-Reverse%20Proxy-009639?style=flat-square&logo=nginx&logoColor=white" alt="NGINX" />
+  <img src="https://img.shields.io/badge/Caddy-Auto%20HTTPS-1F88C0?style=flat-square&logo=caddy&logoColor=white" alt="Caddy" />
+  <img src="https://img.shields.io/badge/LiteSpeed-HTTP%2F3-2563EB?style=flat-square&logo=litespeed&logoColor=white" alt="LiteSpeed" />
+  <img src="https://img.shields.io/badge/MikroTik-RouterOS%20v7-293239?style=flat-square&logo=mikrotik&logoColor=white" alt="MikroTik RouterOS" />
+  <img src="https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12" />
+  <img src="https://img.shields.io/badge/Node.js-20%20LTS-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 20 LTS" />
+</p>
+
+| Component | Minimum (Small / Regional IXP, < 50 ASNs) | Recommended (Production IXP, 50–500+ ASNs) | Speed Test VPS Agent Node |
+| :--- | :--- | :--- | :--- |
+| **Operating System** | Ubuntu 22.04+, Debian 12+, Rocky/AlmaLinux 9+ | Ubuntu 24.04 LTS / Debian 12 / AlmaLinux 9 | Any Linux with `systemd` + Python 3.8+ |
+| **CPU** | 2 vCPU (`amd64` / `arm64`) | 4+ vCPU (`amd64` / `arm64`) | 2 vCPU (4+ for 10 Gbps streams) |
+| **Memory (RAM)** | 2 GB RAM (4 GB during initial Vite build) | 4–8 GB RAM | 512 MB – 1 GB RAM |
+| **Storage (SSD/NVMe)** | 10 GB free disk space | 40+ GB NVMe SSD (logs, traffic history, signed PDFs) | 2 GB free disk space |
+| **Network Uplink** | 1 Gbps Ethernet (`eth0` / `ens*`) | 10 Gbps Ethernet (ideal for 1000/1000 Mbps Speed Test) | 1 Gbps – 10 Gbps (auto-detected via NIC) |
+| **Container Runtime** | Docker 24+ or Podman 4.5+ | Docker 26+ or Podman 5+ | None required (native Python 3 systemd service) |
+| **Required Ports** | `80/tcp`, `443/tcp` (via Reverse Proxy → `8080/tcp`) | `80/tcp`, `443/tcp` (HTTP/2 & HTTP/3 + WebSocket) | Custom TCP port (default `8099/tcp`, auto-opened) |
+| **Switch Telemetry** | SNMP v2c (`161/udp`) or MikroTik SSH/REST (`22/tcp`) | Redundant Route Server (BIRD / FRR) + SNMP / SSH | Outbound HTTPS (`443/tcp`) for heartbeat |
+
+---
+
+## Quick Start (1-Command Docker / Podman Deployment)
+
+```bash
+git clone https://github.com/openix-platform/OpenIX.git
+cd OpenIX
+
+# Build & run on your preferred host port (default 8080)
+docker build -t openix:v4.0 .
+docker run -d \
+  --name openix \
+  --restart unless-stopped \
+  -p 8080:8080 \
+  -v openix_data:/data \
+  -e OPENIX_JWT_SECRET="$(openssl rand -hex 32)" \
+  openix:v4.0
+```
+
+Then open `http://<your-server-ip>:8080/setup` to complete the guided installation wizard (including PeeringDB OAuth2 credentials, Exchange Legal Info for PDF Agreements, and Theme selection).
+
+> **Note:** On first boot, OpenIX ships with clean generic defaults (`OpenIX`, `noc@yourmail.com`, `abuse@yourmail.com`), zero hardcoded third-party exchange data, and a clean global datacenter slider.
+
+---
+
+## Connecting External AI Agents via MCP (Model Context Protocol)
+
+OpenIX exposes a native **MCP JSON-RPC 2.0** endpoint at `POST /api/v1/mcp` secured by an Admin-rotatable `X-MCP-Token` header:
+
+```json
+{
+  "mcpServers": {
+    "openix": {
+      "url": "https://your-ixp.example/api/v1/mcp",
+      "headers": {
+        "X-MCP-Token": "oix_mcp_YOUR_ROTATED_TOKEN"
+      }
+    }
+  }
+}
+```
+
+Ready-to-copy prompts for **Antigravity, Claude, Codex, and DeepSeek** are built directly into **Admin → AI & MCP Studio → MCP Server & AI Prompts**.
+
+---
+
+## Hosting a Distributed ASN Speed Test Node (1-Line Bash)
+
+Verified ASN operators can navigate to **Profile → Host Your Own ASN Speed Test Node**, register their Linux VPS host/port, and execute the generated 1-line command:
+
+```bash
+curl -fsSL 'https://your-ixp.example/api/v1/speedtest/agent-install.sh?token=<NODE_TOKEN>' | sudo bash
+```
+
+The installer configures a zero-dependency multi-threaded Python 3 systemd service (`openix-speedtest-agent.service`) with automatic CORS headers and 45-second live heartbeats back to the exchange.
+
+---
+
+## Documentation Suite
+
+| Guide | Description |
+| :--- | :--- |
+| [**Installation & Production Deployment**](docs/INSTALLATION.md) | 1-command Docker/Podman deploy, Nginx/LiteSpeed HTTPS & WebSocket reverse proxy, PeeringDB OAuth2, Switches (MikroTik/SNMP), SMTP/SES, and zero-downtime upgrades. |
+| [**Visual Feature Walkthrough (39 Light & Dark Screenshots)**](docs/FEATURES_AND_WALKTHROUGH.md) | Step-by-step illustrated tour of all 4 Homepage Themes, Page Builder, Member Portal, Speed Test, Public Member Cards, PDF Contracts, AI/MCP Studio, and Auto-Updater. |
+| [**API, Euro-IX IX-F, Speed Test & MCP Guide**](docs/API_AND_MCP.md) | Euro-IX IX-F v1.0 feeds, native MCP JSON-RPC 2.0 server for Antigravity/Claude/Codex/DeepSeek, 104-model 2026 catalog, and 1-line bash member Speed Test VPS agent. |
+| [**Global Interconnection Agreements & Governance**](docs/CONTRACTS_AND_GOVERNANCE.md) | Automated ReportLab legal PDF generation (13 clauses + Annex A), 26 dynamic variables, WHOIS 6-digit ASN OTP, and strict monitoring ownership isolation. |
+| [**Global IXP Community Announcement**](docs/GLOBAL_IXP_ANNOUNCEMENT.md) | Ready-to-share introduction copy for Euro-IX, PeeringDB, and global peering communities. |
+
+---
+
+## Frequently Asked Questions (FAQ)
+
+**Is OpenIX a free open source IXP manager?**
+Yes. OpenIX is 100% free and open-source under the **GNU General Public License v3.0 (GPL-3.0)** with zero commercial paywalls, enterprise lock-in, or per-member licensing fees.
+
+**Does OpenIX support Euro-IX IX-F JSON v1.0, PeeringDB, RPKI, and MANRS?**
+Yes. OpenIX publishes a compliant `/ixf-members.json` feed, supports mandatory PeeringDB OAuth2 onboarding, validates every connected ASN's announced prefixes via live RPKI ROA audits, and automatically verifies MANRS participant badges.
+
+**Can OpenIX replace legacy PHP IXP Manager installations?**
+Yes. OpenIX provides member management, switch & port telemetry (SNMP & MikroTik RouterOS), patch panels, facilities, VLANs, BGP Route Server configuration generation, Peering Matrix, BGP Looking Glass, and traffic graphs — plus modern additions like a Visual Page Builder, 1 Gbps Speed Test with Live Route Map, PDF Interconnection Agreements, 30 European languages, and MCP AI automation.
+
+---
+
+## Contributing & Security
+
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) to submit pull requests, translations, or new switch drivers.
+- Report security vulnerabilities responsibly via [SECURITY.md](SECURITY.md).
+
+---
+
+## License
+
+Released under the **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** — free and open-source software for the global peering and Internet Exchange community, protecting open contributions and requiring derivative exchanges to remain open-source.
