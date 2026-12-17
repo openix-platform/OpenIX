@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="140" height="44" viewBox="0 0 140 44" role="img" aria-label="Paystack">
+  <title>Paystack</title>
+  <rect x="1" y="1" width="138" height="42" rx="10" fill="#011B33" stroke="#1E293B" stroke-width="1" />
+  <g transform="translate(11, 10) scale(1.0)">
+    <rect x="3.5" y="4.2" width="17.0" height="2.8" rx="1.4" fill="#00C3F7" />
+    <rect x="3.5" y="8.8" width="17.0" height="2.8" rx="1.4" fill="#00C3F7" />
+    <rect x="3.5" y="13.4" width="17.0" height="2.8" rx="1.4" fill="#00C3F7" />
+    <rect x="3.5" y="18.0" width="9.8" height="2.8" rx="1.4" fill="#7DD3FC" />
+  </g>
+  <text x="38" y="28.5" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18.5" font-weight="800" letter-spacing="-0.4">paystack</text>
+</svg>

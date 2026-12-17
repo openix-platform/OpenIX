@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="140" height="44" viewBox="0 0 140 44" role="img" aria-label="Worldpay">
+  <title>Worldpay</title>
+  <rect x="1" y="1" width="138" height="42" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1" />
+  <g transform="translate(12, 10) scale(1.0)">
+    <path d="M3.0 6.0H8.2L13.4 12.0L8.2 18.0H3.0L8.2 12.0L3.0 6.0Z" fill="#D92027" />
+    <path d="M10.8 6.0H16.0L21.2 12.0L16.0 18.0H10.8L16.0 12.0L10.8 6.0Z" fill="#991B1B" />
+  </g>
+  <text x="39" y="28.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18.5" font-weight="800" letter-spacing="-0.6">
+    <tspan fill="#0F172A">world</tspan><tspan fill="#D92027">pay</tspan>
+  </text>
+</svg>

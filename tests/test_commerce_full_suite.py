@@ -3222,6 +3222,811 @@ class TestOpenIXCommerceFullSuite(unittest.TestCase):
         self.assertTrue(del_r["ok"])
         self.assertEqual(del_r["deleted_ticket_id"], tid)
 
+    # ------------------------------------------------------------------
+    # TEST 24: Dual Self-Uploaded Signatures (Operator + Per-ISP Member)
+    #          Strict Isolation, Zero Default Bundled Signatures & E-Sign
+    # ------------------------------------------------------------------
+    def test_24_dual_self_uploaded_isp_and_operator_signatures(self):
+        import struct
+        import zlib
+
+        def _make_rgba_png(color: tuple[int, int, int, int], w: int = 80, h: int = 32) -> bytes:
+            raw = bytearray()
+            for y in range(h):
+                raw.append(0)
+                for x in range(w):
+                    if 10 <= y <= 22 and 8 <= x <= 72:
+                        raw.extend(color)
+                    else:
+                        raw.extend((0, 0, 0, 0))
+
+            def _chunk(ctype: bytes, data: bytes) -> bytes:
+                return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", zlib.crc32(ctype + data) & 0xFFFFFFFF)
+
+            ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+            return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + _chunk(b"IEND", b"")
+
+        # Create second independent ISP member to prove strict per-account signature isolation
+        member_b = self._create_user("noc@isp-b.test", "ISP B Operator", "member", 65200)
+        member_b_headers = {"Authorization": f"Bearer {main._issue_token(member_b)}"}
+
+        # 1. Clean fresh install has ZERO bundled signatures
+        cfg0 = self.client.get("/api/v1/admin/contracts/config", headers=self.admin_headers)
+        self.assertEqual(cfg0.status_code, 200)
+        self.assertFalse(cfg0.json()["has_operator_signature"])
+
+        st_a0 = self.client.get("/api/v1/contracts/status", headers=self.member_headers)
+        self.assertEqual(st_a0.status_code, 200)
+        self.assertFalse(st_a0.json()["has_operator_signature"])
+        self.assertFalse(st_a0.json()["has_member_signature"])
+
+        pdf_plain = self.client.get("/api/v1/contracts/preview-pdf?asn=65100", headers=self.member_headers)
+        self.assertEqual(pdf_plain.status_code, 200)
+        self.assertTrue(pdf_plain.content.startswith(b"%PDF-"))
+
+        # 2. Non-PNG rejected on both operator and member endpoints
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/admin/contracts/operator-signature",
+                files={"file": ("bad.jpg", b"\xff\xd8\xff\xe0bad", "image/jpeg")},
+                headers=self.admin_headers,
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/contracts/my-signature",
+                files={"file": ("bad.txt", b"not-a-png", "text/plain")},
+                headers=self.member_headers,
+            ).status_code,
+            400,
+        )
+
+        # 3. Exchange Operator uploads its own private PNG; members CANNOT access admin signature route
+        op_png = _make_rgba_png((15, 23, 42, 255))
+        op_up = self.client.post(
+            "/api/v1/admin/contracts/operator-signature",
+            files={"file": ("op.png", op_png, "image/png")},
+            headers=self.admin_headers,
+        )
+        self.assertEqual(op_up.status_code, 200, op_up.text)
+        self.assertTrue(op_up.json()["has_operator_signature"])
+        self.assertEqual(
+            self.client.get("/api/v1/admin/contracts/operator-signature", headers=self.member_headers).status_code,
+            403,
+        )
+
+        pdf_op_only = self.client.get("/api/v1/contracts/preview-pdf?asn=65100", headers=self.member_headers)
+        self.assertEqual(pdf_op_only.status_code, 200)
+        self.assertGreater(len(pdf_op_only.content), len(pdf_plain.content))
+
+        # 4. Member A uploads its own ISP signature PNG; Member B remains strictly isolated (404 / False)
+        mem_a_png = _make_rgba_png((5, 150, 105, 255))
+        mem_up = self.client.post(
+            "/api/v1/contracts/my-signature",
+            files={"file": ("isp_a_sig.png", mem_a_png, "image/png")},
+            headers=self.member_headers,
+        )
+        self.assertEqual(mem_up.status_code, 200, mem_up.text)
+        self.assertTrue(mem_up.json()["has_member_signature"])
+        self.assertEqual(
+            self.client.get("/api/v1/contracts/my-signature", headers=self.member_headers).status_code,
+            200,
+        )
+        # Member B MUST NOT see Member A's signature
+        self.assertEqual(
+            self.client.get("/api/v1/contracts/my-signature", headers=member_b_headers).status_code,
+            404,
+        )
+        self.assertFalse(
+            self.client.get("/api/v1/contracts/status", headers=member_b_headers).json()["has_member_signature"]
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/contracts/submit-with-signature",
+                json={"asn": 65200},
+                headers=member_b_headers,
+            ).status_code,
+            400,
+        )
+
+        # 5. Member A previews dual-signed PDF & submits via One-Click E-Sign
+        pdf_dual = self.client.get("/api/v1/contracts/preview-pdf?asn=65100", headers=self.member_headers)
+        self.assertEqual(pdf_dual.status_code, 200)
+        self.assertGreater(len(pdf_dual.content), len(pdf_op_only.content))
+
+        esign = self.client.post(
+            "/api/v1/contracts/submit-with-signature",
+            json={"asn": 65100},
+            headers=self.member_headers,
+        )
+        self.assertEqual(esign.status_code, 200, esign.text)
+        sub_id = esign.json()["submission_id"]
+        dl_sub = self.client.get(f"/api/v1/contracts/submission/{sub_id}/pdf", headers=self.member_headers)
+        self.assertEqual(dl_sub.status_code, 200)
+        self.assertTrue(dl_sub.content.startswith(b"%PDF-"))
+        self.assertIn(b"/Subtype /Image", dl_sub.content)
+
+        # 6. Delete both signatures -> clean revert to 404
+        self.assertEqual(self.client.delete("/api/v1/contracts/my-signature", headers=self.member_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/contracts/my-signature", headers=self.member_headers).status_code, 404)
+        self.assertEqual(self.client.delete("/api/v1/admin/contracts/operator-signature", headers=self.admin_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/admin/contracts/operator-signature", headers=self.admin_headers).status_code, 404)
+
+    # ==================================================================
+    # TEST 25: 4-Continent 24-POS Matrix, Eligibility, Adapter Contracts & HTTP E2E
+    # ==================================================================
+    def test_25_four_continent_24_pos_eligibility_adapters_webhooks_and_continent_grouping(self) -> None:
+        import re
+
+        self._enable_commerce()
+        self._approve_contract(self.member_user["id"], 65100)
+        self._create_member_record(65100, "Global 24-POS Peer")
+
+        expected_by_continent: dict[str, tuple[str, ...]] = {
+            "europe": ("stripe", "adyen", "mollie", "iyzico", "paytr", "worldpay"),
+            "americas": ("paypal", "square", "braintree", "mercadopago", "authorize_net", "dlocal"),
+            "asia": ("razorpay", "alipay_plus", "paytabs", "xendit", "paytm", "midtrans"),
+            "africa": ("paystack", "flutterwave", "payfast", "paymob", "dpo_pay", "pesapal"),
+        }
+        expected_24_ids: set[str] = {
+            pid for pids in expected_by_continent.values() for pid in pids
+        }
+        self.assertEqual(len(expected_24_ids), 24)
+
+        # --------------------------------------------------------------
+        # 1. Payment Matrix & Continent Grouping Verification
+        # --------------------------------------------------------------
+        matrix_resp = self.client.get(
+            "/api/v1/admin/commerce/payments/matrix",
+            headers=self.admin_headers,
+        )
+        self.assertEqual(matrix_resp.status_code, 200, matrix_resp.text)
+        matrix_data = matrix_resp.json()
+        prov_map = {p["provider_id"]: p for p in matrix_data["providers"]}
+        iface_map = {p["provider_id"]: p for p in matrix_data["interface_only_providers"]}
+
+        verified_entries = [p for p in matrix_data["providers"] if p.get("status") == "verified"]
+        self.assertEqual(
+            {p["provider_id"] for p in verified_entries},
+            expected_24_ids,
+            f"Expected exact 24 verified POS IDs, got {sorted(p['provider_id'] for p in verified_entries)}",
+        )
+
+        continent_counts: dict[str, int] = {"europe": 0, "americas": 0, "asia": 0, "africa": 0}
+        for expected_continent, pids in expected_by_continent.items():
+            for pid in pids:
+                self.assertIn(pid, prov_map, f"Missing verified provider '{pid}' in matrix")
+                entry = prov_map[pid]
+                self.assertTrue(entry["selectable_in_checkout"], f"{pid} must be selectable_in_checkout=True")
+                self.assertEqual(entry["status"], "verified", f"{pid} status must be 'verified'")
+                cont = str(entry.get("continent") or "").strip().lower()
+                self.assertIn(cont, ("europe", "americas", "asia", "africa"), f"{pid} invalid continent={cont!r}")
+                self.assertEqual(cont, expected_continent, f"{pid} expected continent={expected_continent}, got {cont}")
+                continent_counts[cont] += 1
+
+        self.assertEqual(continent_counts, {"europe": 6, "americas": 6, "asia": 6, "africa": 6})
+
+        # Manual bank wire present; interface-only placeholders strictly excluded from active providers
+        self.assertIn("bank_transfer", prov_map)
+        self.assertEqual(prov_map["bank_transfer"]["status"], "manual_opt_in")
+        for hidden_pid in ("checkout_com", "direct_bank_pos"):
+            self.assertNotIn(hidden_pid, prov_map)
+            self.assertIn(hidden_pid, iface_map)
+            self.assertFalse(iface_map[hidden_pid]["selectable_in_checkout"])
+            self.assertEqual(iface_map[hidden_pid]["status"], "interface_only")
+
+        # ?continent=africa filter returns the 6 African verified providers cleanly
+        af_resp = self.client.get(
+            "/api/v1/admin/commerce/payments/matrix?continent=africa",
+            headers=self.admin_headers,
+        )
+        self.assertEqual(af_resp.status_code, 200, af_resp.text)
+        af_providers = af_resp.json()["providers"]
+        af_verified = [p for p in af_providers if p.get("status") == "verified"]
+        self.assertEqual(len(af_verified), 6, f"Expected 6 African verified providers, got {af_verified}")
+        self.assertEqual({p["provider_id"] for p in af_verified}, set(expected_by_continent["africa"]))
+        for p in af_verified:
+            self.assertEqual(str(p.get("continent") or "").lower(), "africa")
+        for non_af_pid in ("stripe", "paypal", "razorpay", "worldpay", "mercadopago"):
+            self.assertNotIn(non_af_pid, {p["provider_id"] for p in af_providers})
+
+        # --------------------------------------------------------------
+        # 2. Cross-Continent Merchant Eligibility Checks
+        # --------------------------------------------------------------
+        def _elig(country: str, currency: str) -> tuple[list[str], list[str], dict[str, Any]]:
+            r = self.client.get(
+                f"/api/v1/admin/commerce/payments/eligible?merchant_country={country}&currency={currency}",
+                headers=self.admin_headers,
+            )
+            self.assertEqual(r.status_code, 200, f"eligible {country}/{currency} failed: {r.text}")
+            d = r.json()
+            self.assertTrue(d.get("ui_language_ignored_for_eligibility"))
+            elig_ids = [p["provider_id"] for p in d["eligible_providers"]]
+            inelig_ids = [p["provider_id"] for p in d["ineligible_providers"]]
+            self.assertNotIn("checkout_com", elig_ids)
+            self.assertNotIn("direct_bank_pos", elig_ids)
+            return elig_ids, inelig_ids, d
+
+        # Europe (DE/EUR) & Turkiye (TR/TRY)
+        de_elig, _, _ = _elig("DE", "EUR")
+        for pid in ("stripe", "adyen", "mollie", "worldpay"):
+            self.assertIn(pid, de_elig, f"DE/EUR should include {pid}, got {de_elig}")
+        self.assertNotIn("paytr", de_elig)
+
+        tr_elig, tr_inelig, _ = _elig("TR", "TRY")
+        self.assertGreaterEqual(len(tr_elig), 2)
+        self.assertEqual(tr_elig[0], "iyzico")
+        self.assertEqual(tr_elig[1], "paytr")
+        self.assertNotIn("stripe", tr_elig)
+        self.assertNotIn("paypal", tr_elig)
+        self.assertIn("stripe", tr_inelig)
+        self.assertIn("paypal", tr_inelig)
+
+        # Americas (US/USD, BR/BRL)
+        us_elig, _, _ = _elig("US", "USD")
+        for pid in ("stripe", "paypal", "square", "braintree", "authorize_net"):
+            self.assertIn(pid, us_elig, f"US/USD should include {pid}, got {us_elig}")
+
+        br_elig, _, _ = _elig("BR", "BRL")
+        for pid in ("mercadopago", "dlocal"):
+            self.assertIn(pid, br_elig, f"BR/BRL should include {pid}, got {br_elig}")
+
+        # Asia & MENA (IN/INR, ID/IDR, AE/AED)
+        in_elig, _, _ = _elig("IN", "INR")
+        for pid in ("razorpay", "paytm"):
+            self.assertIn(pid, in_elig, f"IN/INR should include {pid}, got {in_elig}")
+
+        id_elig, _, _ = _elig("ID", "IDR")
+        for pid in ("xendit", "midtrans"):
+            self.assertIn(pid, id_elig, f"ID/IDR should include {pid}, got {id_elig}")
+
+        ae_elig, _, _ = _elig("AE", "AED")
+        self.assertIn("paytabs", ae_elig, f"AE/AED should include paytabs, got {ae_elig}")
+
+        # Africa (NG/NGN, ZA/ZAR, KE/KES, EG/EGP)
+        ng_elig, _, _ = _elig("NG", "NGN")
+        for pid in ("paystack", "flutterwave"):
+            self.assertIn(pid, ng_elig, f"NG/NGN should include {pid}, got {ng_elig}")
+
+        za_elig, _, _ = _elig("ZA", "ZAR")
+        for pid in ("payfast", "paystack"):
+            self.assertIn(pid, za_elig, f"ZA/ZAR should include {pid}, got {za_elig}")
+
+        ke_elig, _, _ = _elig("KE", "KES")
+        for pid in ("pesapal", "dpo_pay"):
+            self.assertIn(pid, ke_elig, f"KE/KES should include {pid}, got {ke_elig}")
+
+        eg_elig, _, _ = _elig("EG", "EGP")
+        self.assertIn("paymob", eg_elig, f"EG/EGP should include paymob, got {eg_elig}")
+
+        # --------------------------------------------------------------
+        # 3. Exhaustive 24/24 Adapter Contract Loop
+        # --------------------------------------------------------------
+        hex64 = "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF"
+        hex128 = hex64 * 2
+        known_pub_presets: dict[str, dict[str, Any]] = {
+            "stripe": {"publishable_key": "pk_test_sim_openix_25", "ui_mode": "stripe_embedded_checkout"},
+            "paypal": {"client_id": "sb_client_openix_25", "webhook_id": "WH-TEST-OPENIX-25", "base_url": "https://api-m.sandbox.paypal.com"},
+            "iyzico": {"api_key": "sandbox-iyzico-api-25", "base_url": "https://sandbox-api.iyzipay.com"},
+            "paytr": {"merchant_id": "123456", "test_mode": "1"},
+            "mollie": {"profile_id": "pfl_test_openix25"},
+            "adyen": {"client_key": "test_adyen_client_25", "merchant_account": "OpenIXLabECOM"},
+            "worldpay": {"entity_id": "wp_entity_test_25", "merchant_id": "WP_MERCH_25", "client_key": "T_C_openix_test_25", "service_key": "T_S_openix_test_25", "environment": "sandbox"},
+            "square": {"application_id": "sandbox-sq0idb-openix25", "location_id": "LTEST0001", "environment": "sandbox"},
+            "braintree": {"merchant_id": "bt_merch_test_25", "public_key": "bt_pub_test_25", "environment": "sandbox"},
+            "mercadopago": {"public_key": "TEST-mp-pub-openix-25"},
+            "authorize_net": {"api_login_id": "authnet_test_login_25", "client_key": "authnet_test_client_25", "environment": "sandbox"},
+            "dlocal": {"x_login": "dlocal_test_login_25", "smart_fields_key": "dlocal_sf_test_25", "public_key": "dlocal_pub_test_25"},
+            "razorpay": {"key_id": "rzp_test_openix25"},
+            "alipay_plus": {"client_id": "ap_sandbox_client_25", "merchant_id": "ap_merch_25"},
+            "paytabs": {"profile_id": "109250", "region": "ARE", "client_key": "CK_test_paytabs_25"},
+            "xendit": {"public_key": "xnd_public_development_openix25"},
+            "paytm": {"merchant_id": "PAYTM_TEST_MID_25", "website": "WEBSTAGING"},
+            "midtrans": {"merchant_id": "G123456789", "client_key": "SB-Mid-client-openix25"},
+            "paystack": {"public_key": "pk_test_openix25"},
+            "flutterwave": {"public_key": "FLWPUBK_TEST-openix25-X"},
+            "payfast": {"merchant_id": "10000100", "merchant_key": "46f0cd694581a", "test_mode": "1"},
+            "paymob": {"public_key": "egy_pk_test_openix25", "integration_id": "123456", "iframe_id": "789012"},
+            "dpo_pay": {"company_token": "8D3DA73D-9D7F-4E09-96D4-3D44E7A83EA3", "service_type": "3854"},
+            "pesapal": {"consumer_key": "pesapal_test_key_25", "ipn_id": "ipn-test-25"},
+        }
+        known_sec_presets: dict[str, dict[str, str]] = {
+            "stripe": {"secret_key": "sk_test_sim_openix_25", "webhook_secret": "whsec_test_openix_25"},
+            "paypal": {"client_secret": "sb_secret_openix_25", "webhook_secret": "whsec_paypal_openix_25"},
+            "iyzico": {"secret_key": "sandbox-iyzico-secret-25"},
+            "paytr": {"merchant_key": "paytr_test_key_25", "merchant_salt": "paytr_test_salt_25"},
+            "mollie": {"api_key": "test_sim_mollie_key_25", "webhook_secret": "whsec_mollie_openix_25"},
+            "adyen": {"api_key": "AQE_test_adyen_key_25", "hmac_key": hex64},
+            "worldpay": {"api_password": "wp_test_password_25", "service_key": "T_S_openix_test_25", "secret_key": "wp_test_secret_25", "webhook_secret": "whsec_worldpay_test_25"},
+            "square": {"access_token": "EAAA_sandbox_openix25", "webhook_signature_key": "sq_wh_sig_test_25", "webhook_secret": "whsec_square_test_25"},
+            "braintree": {"private_key": "bt_priv_test_25", "webhook_secret": "whsec_braintree_test_25"},
+            "mercadopago": {"access_token": "TEST-mp-access-token-openix-25", "webhook_secret": "whsec_mp_test_25"},
+            "authorize_net": {"transaction_key": "authnet_tx_key_25", "signature_key": hex128, "webhook_secret": hex64},
+            "dlocal": {"x_trans_key": "dlocal_trans_test_25", "secret_key": "dlocal_secret_test_25", "webhook_secret": "whsec_dlocal_test_25"},
+            "razorpay": {"key_secret": "rzp_test_secret_openix25", "webhook_secret": "whsec_razorpay_test_25"},
+            "alipay_plus": {"private_key": "ap_test_priv_25", "webhook_secret": "whsec_alipay_test_25", "secret_key": "ap_test_secret_25"},
+            "paytabs": {"server_key": "STJ_test_paytabs_server_25", "webhook_secret": "whsec_paytabs_test_25"},
+            "xendit": {"secret_key": "xnd_development_openix25", "webhook_token": "xnd_cb_token_test_25", "callback_token": "xnd_cb_token_test_25", "webhook_secret": "xnd_cb_token_test_25"},
+            "paytm": {"merchant_key": "PAYTM_TEST_KEY_16", "webhook_secret": "whsec_paytm_test_25"},
+            "midtrans": {"server_key": "SB-Mid-server-openix25", "webhook_secret": "whsec_midtrans_test_25"},
+            "paystack": {"secret_key": "sk_test_openix25", "webhook_secret": "sk_test_openix25"},
+            "flutterwave": {"secret_key": "FLWSECK_TEST-openix25-X", "secret_hash": "flw_test_hash_25", "webhook_hash": "flw_test_hash_25", "webhook_secret": "flw_test_hash_25"},
+            "payfast": {"merchant_key": "46f0cd694581a", "passphrase": "payfast_test_passphrase_25", "webhook_secret": "payfast_test_passphrase_25"},
+            "paymob": {"api_key": "egy_sk_test_openix25", "secret_key": "egy_sk_test_openix25", "hmac_secret": hex64, "hmac_key": hex64},
+            "dpo_pay": {"company_token": "8D3DA73D-9D7F-4E09-96D4-3D44E7A83EA3", "webhook_secret": "whsec_dpo_test_25"},
+            "pesapal": {"consumer_secret": "pesapal_test_secret_25", "webhook_secret": "whsec_pesapal_test_25"},
+        }
+
+        def _build_sandbox_creds(adapter: Any) -> tuple[dict[str, Any], dict[str, str]]:
+            pid = adapter.spec.provider_id
+            pub_preset = known_pub_presets.get(pid, {})
+            sec_preset = known_sec_presets.get(pid, {})
+            pub: dict[str, Any] = {}
+            sec: dict[str, str] = {}
+            for fld in adapter.spec.public_fields:
+                if fld == "live_url_prefix":
+                    continue
+                if fld in pub_preset:
+                    pub[fld] = pub_preset[fld]
+                elif fld == "ui_mode":
+                    pub[fld] = adapter.spec.ui_mode
+                elif fld == "test_mode":
+                    pub[fld] = "1"
+                elif "url" in fld:
+                    pub[fld] = "https://sandbox.example.test"
+                elif "env" in fld:
+                    pub[fld] = "sandbox"
+                else:
+                    pub[fld] = f"test_{pid}_{fld}_25"
+            for fld in adapter.spec.secret_fields:
+                if fld in sec_preset:
+                    sec[fld] = sec_preset[fld]
+                elif "hmac" in fld or "signature_key" in fld:
+                    sec[fld] = hex64
+                elif "webhook" in fld:
+                    sec[fld] = f"whsec_test_{pid}_25"
+                else:
+                    sec[fld] = f"test_secret_{pid}_{fld}_25"
+
+            # Respect any provider-specific sandbox prefix hint reported by validate_mode_credentials
+            errs = adapter.validate_mode_credentials("sandbox", pub, sec)
+            if errs:
+                for err in errs:
+                    m_pref = re.search(r"start with '([^']+)'", err)
+                    if not m_pref:
+                        continue
+                    req_prefix = m_pref.group(1)
+                    for fld in adapter.spec.public_fields:
+                        if fld in err and fld in pub:
+                            pub[fld] = f"{req_prefix}openix_test_25"
+                    for fld in adapter.spec.secret_fields:
+                        if fld in err and fld in sec:
+                            sec[fld] = f"{req_prefix}openix_test_25"
+            return pub, sec
+
+        def _tamper_webhook(adapter: Any, pid: str, raw_wh: bytes, hdrs_wh: dict[str, str]) -> tuple[bytes, dict[str, str]]:
+            if hasattr(adapter, "tamper_test_webhook") and callable(getattr(adapter, "tamper_test_webhook")):
+                return adapter.tamper_test_webhook(raw_wh, hdrs_wh)
+            if hasattr(payment_providers, "tamper_test_webhook") and callable(getattr(payment_providers, "tamper_test_webhook")):
+                return payment_providers.tamper_test_webhook(pid, raw_wh, hdrs_wh)
+            return payment_providers._tamper_webhook_for_test(pid, raw_wh, hdrs_wh)
+
+        for idx, pid in enumerate(sorted(expected_24_ids), start=1):
+            self.assertIn(pid, payment_providers.PROVIDER_ADAPTERS, f"Adapter '{pid}' missing from PROVIDER_ADAPTERS")
+            adapter = payment_providers.PROVIDER_ADAPTERS[pid]
+            self.assertEqual(adapter.spec.status, "verified")
+            self.assertTrue(adapter.spec.selectable_in_checkout)
+
+            pub_cfg, sec_cfg = _build_sandbox_creds(adapter)
+            cred_errs = adapter.validate_mode_credentials("sandbox", pub_cfg, sec_cfg)
+            self.assertEqual(cred_errs, [], f"{pid} sandbox credentials failed validation: {cred_errs}")
+
+            cur = adapter.spec.supported_currencies[0]
+            order_id = 9100 + idx
+            invoice_id = 9200 + idx
+            sess = adapter.create_session(
+                mode="sandbox",
+                public_config=pub_cfg,
+                secrets_dict=sec_cfg,
+                order_id=order_id,
+                invoice_id=invoice_id,
+                tenant_id=1,
+                amount_minor=15000,
+                currency=cur,
+                return_url="https://portal.example.test/billing/return",
+                webhook_url=f"https://portal.example.test/api/v1/commerce/webhooks/{pid}",
+                customer_locale="en",
+                customer_email="noc@as65100.test",
+                customer_name="Member AS65100",
+                payment_uid=f"pay_contract_25_{pid}",
+                simulate=True,
+            )
+            self.assertTrue(sess.provider_session_id, f"{pid} returned empty provider_session_id")
+            self.assertTrue(sess.provider_payment_id, f"{pid} returned empty provider_payment_id")
+            self.assertTrue(sess.ui_mode, f"{pid} returned empty ui_mode")
+
+            raw_wh, hdrs_wh = adapter.build_test_webhook(
+                public_config=pub_cfg,
+                secrets_dict=sec_cfg,
+                order_id=order_id,
+                invoice_id=invoice_id,
+                tenant_id=1,
+                amount_minor=15000,
+                currency=cur,
+                provider_payment_id=sess.provider_payment_id,
+                provider_session_id=sess.provider_session_id,
+            )
+            sig_ok, sig_msg = adapter.verify_webhook_signature(raw_wh, hdrs_wh, pub_cfg, sec_cfg)
+            self.assertTrue(sig_ok, f"{pid} authentic webhook failed verification: {sig_msg}")
+
+            parsed = adapter.parse_webhook_event(raw_wh, hdrs_wh)
+            self.assertTrue(parsed.event_id, f"{pid} parsed empty event_id")
+            if parsed.requires_status_query and adapter.spec.capabilities.status_query:
+                st_res = adapter.query_status(
+                    mode="sandbox",
+                    public_config=pub_cfg,
+                    secrets_dict=sec_cfg,
+                    provider_payment_id=parsed.provider_payment_id or sess.provider_payment_id,
+                    expected_amount_minor=15000,
+                    expected_currency=cur,
+                    expected_order_id=order_id,
+                    expected_tenant_id=1,
+                    simulate=True,
+                )
+                self.assertTrue(st_res.supported, f"{pid} status_query must be supported")
+                self.assertIn(st_res.status, ("captured", "settled"), f"{pid} status_query status={st_res.status}")
+            else:
+                self.assertIn(
+                    parsed.target_status,
+                    ("captured", "settled"),
+                    f"{pid} parsed target_status={parsed.target_status!r}",
+                )
+
+            tampered_raw, tampered_hdrs = _tamper_webhook(adapter, pid, raw_wh, hdrs_wh)
+            tamper_ok, _ = adapter.verify_webhook_signature(tampered_raw, tampered_hdrs, pub_cfg, sec_cfg)
+            self.assertFalse(tamper_ok, f"{pid} tampered webhook MUST fail signature verification!")
+
+        # --------------------------------------------------------------
+        # 4. Full HTTP E2E Checkout + Webhook + Idempotent Replay
+        #    (1 New Provider Per Continent: worldpay, mercadopago, razorpay, paystack)
+        # --------------------------------------------------------------
+        e2e_targets = [
+            ("worldpay", "GB", "GBP", 525, "198.51.100.125", "sfp-sfpplus25"),
+            ("mercadopago", "BR", "BRL", 526, "198.51.100.126", "sfp-sfpplus26"),
+            ("razorpay", "IN", "INR", 527, "198.51.100.127", "sfp-sfpplus27"),
+            ("paystack", "NG", "NGN", 528, "198.51.100.128", "sfp-sfpplus28"),
+        ]
+        for pid, country, currency, vlan_id, ipv4_addr, sw_port in e2e_targets:
+            adapter = payment_providers.PROVIDER_ADAPTERS[pid]
+            pub_cfg, sec_cfg = _build_sandbox_creds(adapter)
+
+            tenant = self._create_tenant(
+                slug=f"ix-e2e-{pid}",
+                legal_name=f"OpenIX {country} Exchange Ltd.",
+                country_code=country,
+                default_currency=currency,
+            )
+            cfg_r = self.client.put(
+                f"/api/v1/admin/commerce/payments/configs/{pid}",
+                json={
+                    "tenant_id": tenant["id"],
+                    "mode": "sandbox",
+                    "enabled": True,
+                    "public_config": pub_cfg,
+                    "secrets": sec_cfg,
+                },
+                headers=self.admin_headers,
+            )
+            self.assertEqual(cfg_r.status_code, 200, f"{pid} config PUT failed: {cfg_r.text}")
+
+            prod = self._create_product(
+                tenant_id=tenant["id"],
+                sku=f"SKU-E2E-{pid.upper()}",
+                currency=currency,
+                recurring_fee_minor=25000,
+                tax_rate_bps=1000,
+            )
+            ord_r = self.client.post(
+                "/api/v1/commerce/orders",
+                json={
+                    "tenant_id": tenant["id"],
+                    "product_id": prod["id"],
+                    "asn": 65100,
+                    "vlan_id": vlan_id,
+                    "ipv4_address": ipv4_addr,
+                    "switch_port": sw_port,
+                },
+                headers=self.member_headers,
+            )
+            self.assertEqual(ord_r.status_code, 200, f"{pid} order failed: {ord_r.text}")
+            order = ord_r.json()["order"]
+            inv = ord_r.json()["invoice"]
+
+            sess_r = self.client.post(
+                "/api/v1/commerce/checkout/session",
+                json={
+                    "order_id": order["id"],
+                    "invoice_id": inv["id"],
+                    "provider_id": pid,
+                    "simulate": True,
+                },
+                headers=self.member_headers,
+            )
+            self.assertEqual(sess_r.status_code, 200, f"{pid} checkout session failed: {sess_r.text}")
+            sess_data = sess_r.json()
+            self.assertTrue(sess_data["provider_session_id"])
+            self.assertTrue(sess_data["provider_payment_id"])
+            self.assertFalse(sess_data["return_url_is_payment_proof"])
+
+            raw_wh, hdrs_wh = adapter.build_test_webhook(
+                public_config=pub_cfg,
+                secrets_dict=sec_cfg,
+                order_id=order["id"],
+                invoice_id=inv["id"],
+                tenant_id=tenant["id"],
+                amount_minor=inv["total_minor"],
+                currency=currency,
+                provider_payment_id=sess_data["provider_payment_id"],
+                provider_session_id=sess_data["provider_session_id"],
+            )
+
+            # Tampered webhook MUST be rejected with 401
+            bad_raw, bad_hdrs = _tamper_webhook(adapter, pid, raw_wh, hdrs_wh)
+            r_bad = self.client.post(f"/api/v1/commerce/webhooks/{pid}", content=bad_raw, headers=bad_hdrs)
+            self.assertEqual(r_bad.status_code, 401, f"{pid} tampered webhook should return 401, got {r_bad.status_code}: {r_bad.text}")
+
+            # Authentic webhook MUST verify, settle invoice & enqueue provisioning
+            r_ok = self.client.post(f"/api/v1/commerce/webhooks/{pid}", content=raw_wh, headers=hdrs_wh)
+            self.assertEqual(r_ok.status_code, 200, f"{pid} webhook failed: {r_ok.text}")
+            ok_data = r_ok.json()
+            self.assertTrue(ok_data.get("ok"))
+            self.assertIn(ok_data.get("payment_status"), ("captured", "settled"), f"{pid} webhook body={ok_data}")
+            self.assertTrue(ok_data.get("provisioned"), f"{pid} should trigger provisioning")
+
+            # Replaying exact same webhook MUST be idempotent (duplicate=True, zero duplicate provisioning)
+            r_dup = self.client.post(f"/api/v1/commerce/webhooks/{pid}", content=raw_wh, headers=hdrs_wh)
+            self.assertEqual(r_dup.status_code, 200, f"{pid} duplicate webhook failed: {r_dup.text}")
+            self.assertTrue(r_dup.json().get("duplicate"), f"{pid} replay must return duplicate=True")
+
+            conn = database.get_conn()
+            try:
+                inv_db = conn.execute("SELECT status FROM invoices WHERE id=?", (inv["id"],)).fetchone()
+                pj_cnt = conn.execute("SELECT COUNT(*) AS c FROM provisioning_jobs WHERE order_id=?", (order["id"],)).fetchone()["c"]
+                self.assertEqual(inv_db["status"], "paid", f"{pid} invoice must be paid")
+                self.assertEqual(int(pj_cnt), 1, f"{pid} must have exactly 1 provisioning job after replay")
+            finally:
+                conn.close()
+
+    # ==================================================================
+    # TEST 26: Setup Wizard E2E Validation, PeeringDB Deferral & Permanent Lock
+    # ==================================================================
+    def test_26_setup_wizard_end_to_end_validation_and_permanent_lock(self) -> None:
+        orig_db_path = database.DB_PATH
+        fresh_db = _TMP_ROOT / f"test_26_setup_wizard_{time.time_ns()}.db"
+
+        def _valid_setup_payload(**overrides: Any) -> dict[str, Any]:
+            payload: dict[str, Any] = {
+                "admin_email": "noc-admin@nordic-ix.test",
+                "admin_name": "Nordic IX Administrator",
+                "admin_password": "StrongPassword!2026",
+                "ixp_name": "Nordic Lab Internet Exchange",
+                "ixp_shortname": "NORDIC-IX",
+                "ixp_asn": 64599,
+                "country": "SE",
+                "city": "Stockholm",
+                "peering_lan_v4": "185.1.99.0/24",
+                "peering_lan_v6": "2001:7f8:99::/64",
+                "vlan_id": 200,
+                "noc_email": "noc@nordic-ix.test",
+                "color_mode": "dark",
+                "admin_login_path": "/noc-portal",
+                "peeringdb_client_id": "",
+                "peeringdb_client_secret": "",
+                "peeringdb_oauth_enabled": True,
+                "peeringdb_only_register": True,
+                "ixp_legal_name": "Nordic Lab IX AB",
+                "ixp_tax_id": "SE556000123401",
+                "ixp_registered_address": "Birger Jarlsgatan 10, Stockholm, Sweden",
+                "ixp_signatory_name": "Astrid Lindholm",
+                "ixp_signatory_title": "Managing Director",
+                "ixp_jurisdiction": "Kingdom of Sweden / European Union",
+            }
+            payload.update(overrides)
+            return payload
+
+        try:
+            database.DB_PATH = fresh_db
+            database.init_db()
+
+            # Disable ONLY flood_protection_enabled & login_captcha_enabled on the fresh empty DB
+            conn = database.get_conn()
+            try:
+                database.set_setting(conn, "flood_protection_enabled", False)
+                database.set_setting(conn, "login_captcha_enabled", False)
+                # Pre-seed an existing secret to prove /setup/complete masks secrets in its response
+                database.set_setting(conn, "smtp_pass", "preseeded-smtp-secret-26")
+                conn.commit()
+            finally:
+                conn.close()
+
+            # 1. Fresh DB setup status MUST report setup_completed=False, has_admin=False
+            st0 = self.client.get("/api/v1/setup/status")
+            self.assertEqual(st0.status_code, 200, st0.text)
+            self.assertIs(st0.json()["setup_completed"], False)
+            self.assertIs(st0.json()["has_admin"], False)
+
+            # 2. Invalid inputs MUST be rejected (400/422) with ZERO partial users created
+            invalid_cases: list[tuple[str, dict[str, Any]]] = [
+                ("short_password", {"admin_password": "12345"}),
+                ("whitespace_password", {"admin_password": "        "}),
+                ("invalid_email", {"admin_email": "not-a-valid-email"}),
+                ("asn_zero", {"ixp_asn": 0}),
+                ("asn_overflow", {"ixp_asn": 4294967296}),
+                ("vlan_zero", {"vlan_id": 0}),
+                ("vlan_overflow", {"vlan_id": 5000}),
+                ("reserved_login_path", {"admin_login_path": "/login"}),
+                ("open_redirect_path", {"admin_login_path": "//evil.com"}),
+            ]
+            for label, overrides in invalid_cases:
+                r_inv = self.client.post("/api/v1/setup/complete", json=_valid_setup_payload(**overrides))
+                self.assertIn(
+                    r_inv.status_code,
+                    (400, 422),
+                    f"Invalid setup case '{label}' MUST fail with 400/422, got {r_inv.status_code}: {r_inv.text}",
+                )
+                conn = database.get_conn()
+                try:
+                    u_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"])
+                    self.assertEqual(u_cnt, 0, f"Invalid setup case '{label}' leaked a partial user!")
+                finally:
+                    conn.close()
+
+            # 3. Complete valid setup with empty PeeringDB credentials -> backend forces OAuth & PeeringDB-only OFF
+            r_ok = self.client.post("/api/v1/setup/complete", json=_valid_setup_payload())
+            self.assertEqual(r_ok.status_code, 200, r_ok.text)
+            setup_data = r_ok.json()
+            self.assertTrue(setup_data.get("ok"))
+
+            admin_token = setup_data.get("token")
+            self.assertTrue(isinstance(admin_token, str) and len(admin_token) > 20)
+            new_admin_headers = {"Authorization": f"Bearer {admin_token}"}
+            self.assertEqual(setup_data["user"]["role"], "admin")
+            self.assertEqual(setup_data["user"]["email"], "noc-admin@nordic-ix.test")
+
+            # Verify returned JWT is accepted by admin-protected endpoint
+            adm_check = self.client.get("/api/v1/settings/admin", headers=new_admin_headers)
+            self.assertEqual(adm_check.status_code, 200, adm_check.text)
+
+            # Verify masked settings (no plaintext secrets or password)
+            self.assertNotIn("StrongPassword!2026", r_ok.text)
+            self.assertNotIn("preseeded-smtp-secret-26", r_ok.text)
+            settings_out = setup_data["settings"]
+            for sk in main.SECRET_SETTING_KEYS:
+                self.assertIn(settings_out.get(sk), (None, "", "••••••••"), f"Secret key '{sk}' not masked in /setup/complete")
+
+            # Verify deferPeeringDb / empty credentials guard prevented member signup deadlock
+            self.assertIs(settings_out.get("peeringdb_oauth_enabled"), False)
+            self.assertIs(settings_out.get("peeringdb_only_register"), False)
+
+            # Verify custom setup fields persisted
+            self.assertEqual(settings_out.get("admin_login_path"), "/noc-portal")
+            self.assertEqual(int(settings_out.get("ixp_asn")), 64599)
+            self.assertEqual(int(settings_out.get("vlan_id")), 200)
+            self.assertEqual(settings_out.get("color_mode"), "dark")
+            self.assertEqual(settings_out.get("ixp_legal_name"), "Nordic Lab IX AB")
+            self.assertEqual(settings_out.get("ixp_tax_id"), "SE556000123401")
+            self.assertEqual(settings_out.get("ixp_signatory_name"), "Astrid Lindholm")
+            self.assertIs(settings_out.get("setup_completed"), True)
+
+            # Verify primary VLAN created in vlans & audit log recorded
+            conn = database.get_conn()
+            try:
+                vlan_row = conn.execute("SELECT * FROM vlans WHERE vlan_tag=200").fetchone()
+                self.assertIsNotNone(vlan_row, "Primary peering VLAN (tag=200) must be created during setup")
+                self.assertEqual(int(vlan_row["vlan_tag"]), 200)
+
+                audit_rows = conn.execute("SELECT action, actor_email FROM audit_logs").fetchall()
+                self.assertTrue(
+                    any("setup" in str(r["action"]).lower() for r in audit_rows),
+                    f"Setup completion must write an audit log entry, got {[dict(r) for r in audit_rows]}",
+                )
+            finally:
+                conn.close()
+
+            # Verify /setup/status now reports setup_completed=True & has_admin=True
+            st1 = self.client.get("/api/v1/setup/status")
+            self.assertEqual(st1.status_code, 200, st1.text)
+            self.assertIs(st1.json()["setup_completed"], True)
+            self.assertIs(st1.json()["has_admin"], True)
+            self.assertEqual(st1.json()["admin_login_path"], "/noc-portal")
+
+            # 4. Verify public GET /api/v1/settings does NOT leak notify_emails, secrets, or fake abuse@yourmail.com
+            conn = database.get_conn()
+            try:
+                database.set_setting(conn, "notify_emails", "private-noc-alerts@nordic-ix.test")
+                database.set_setting(conn, "notify_email_to", "private-noc-to@nordic-ix.test")
+                database.set_setting(conn, "peeringdb_client_secret", "super-secret-pdb-val-26")
+                database.set_setting(conn, "ai_api_key", "super-secret-ai-val-26")
+                conn.commit()
+            finally:
+                conn.close()
+
+            pub_r = self.client.get("/api/v1/settings")
+            self.assertEqual(pub_r.status_code, 200, pub_r.text)
+            pub_json = pub_r.json()
+            self.assertNotIn("notify_emails", pub_json)
+            self.assertNotIn("notify_email_to", pub_json)
+            for sk in main.SECRET_SETTING_KEYS:
+                self.assertNotIn(sk, pub_json, f"Public /settings must not expose secret key '{sk}'")
+            for leaked in (
+                "private-noc-alerts@nordic-ix.test",
+                "private-noc-to@nordic-ix.test",
+                "preseeded-smtp-secret-26",
+                "super-secret-pdb-val-26",
+                "super-secret-ai-val-26",
+                "abuse@yourmail.com",
+            ):
+                self.assertNotIn(leaked, pub_r.text, f"Public /settings leaked '{leaked}'")
+
+            # 5. Verify Permanent Setup Lock (unauthenticated, admin-authenticated, AND tampered setup_completed=False)
+            lock_unauth = self.client.post(
+                "/api/v1/setup/complete",
+                json=_valid_setup_payload(admin_email="attacker@evil.test"),
+            )
+            self.assertEqual(lock_unauth.status_code, 403, lock_unauth.text)
+
+            lock_admin = self.client.post(
+                "/api/v1/setup/complete",
+                json=_valid_setup_payload(admin_email="second-admin@nordic-ix.test"),
+                headers=new_admin_headers,
+            )
+            self.assertEqual(lock_admin.status_code, 403, lock_admin.text)
+
+            # Tamper settings.setup_completed to False while an admin user exists -> MUST STILL return 403!
+            conn = database.get_conn()
+            try:
+                database.set_setting(conn, "setup_completed", False)
+                conn.commit()
+            finally:
+                conn.close()
+
+            lock_tampered_unauth = self.client.post(
+                "/api/v1/setup/complete",
+                json=_valid_setup_payload(admin_email="tamper-unauth@evil.test"),
+            )
+            self.assertEqual(lock_tampered_unauth.status_code, 403, lock_tampered_unauth.text)
+
+            lock_tampered_admin = self.client.post(
+                "/api/v1/setup/complete",
+                json=_valid_setup_payload(admin_email="tamper-admin@evil.test"),
+                headers=new_admin_headers,
+            )
+            self.assertEqual(lock_tampered_admin.status_code, 403, lock_tampered_admin.text)
+
+            conn = database.get_conn()
+            try:
+                u_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"])
+                self.assertEqual(u_cnt, 1, "Permanent setup lock must prevent any additional users from being created")
+                database.set_setting(conn, "setup_completed", True)
+                conn.commit()
+            finally:
+                conn.close()
+
+            # 6. Prove member registration is genuinely NOT deadlocked after PeeringDB deferral
+            reg_r = self.client.post(
+                "/api/v1/auth/register",
+                json={
+                    "full_name": "New Member NOC",
+                    "email": "member-signup@as65299.test",
+                    "password": "MemberPass!2026",
+                },
+            )
+            self.assertEqual(reg_r.status_code, 200, f"Member signup should NOT be deadlocked: {reg_r.text}")
+            self.assertTrue(reg_r.json().get("ok"))
+        finally:
+            database.DB_PATH = orig_db_path
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

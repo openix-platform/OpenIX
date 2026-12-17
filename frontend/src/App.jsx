@@ -123,6 +123,12 @@ function applySettingsToHead(s) {
       link.setAttribute("rel", "icon");
       document.head.appendChild(link);
     }
+    const cleanUrl = String(s.favicon_url).split("?")[0].toLowerCase();
+    if (cleanUrl.endsWith(".svg")) {
+      link.setAttribute("type", "image/svg+xml");
+    } else {
+      link.removeAttribute("type");
+    }
     link.setAttribute("href", s.favicon_url);
   }
 }
@@ -134,8 +140,16 @@ export default function App() {
 
   const checkSetup = () =>
     apiGet("/setup/status")
-      .then(setSetupStatus)
-      .catch(() => setSetupStatus({ setup_completed: false, has_admin: false, admin_login_path: "/admin-login" }));
+      .then((status) => {
+        setSetupStatus(status);
+        apiGet("/settings").then(applySettingsToHead).catch(() => {});
+        return status;
+      })
+      .catch(() => {
+        const fallback = { setup_completed: false, has_admin: false, admin_login_path: "/admin-login" };
+        setSetupStatus(fallback);
+        return fallback;
+      });
 
   useEffect(() => {
     const boot = typeof window !== "undefined" ? window.__OPENIX_BOOT__ : null;
@@ -174,7 +188,7 @@ export default function App() {
               path="/setup"
               element={
                 setupStatus.setup_completed ? (
-                  <Navigate to="/login" replace />
+                  <Navigate to={getAuthToken() ? "/admin/settings?welcome=1" : "/login"} replace />
                 ) : (
                   <SetupWizardPage onComplete={checkSetup} />
                 )

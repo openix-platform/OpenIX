@@ -8,15 +8,17 @@ import {
   Download,
   ExternalLink,
   FileCheck2,
+  FileSignature,
   FileText,
   Loader2,
   Printer,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   Upload,
   XCircle,
 } from "lucide-react";
-import { apiGet, getAuthToken } from "../lib/api";
+import { apiGet, apiSend, getAuthToken } from "../lib/api";
 import { useAlerts } from "../lib/alerts";
 import { useI18n } from "../lib/i18n";
 import PaginationBar from "../components/PaginationBar";
@@ -67,16 +69,57 @@ export default function ContractsPage() {
     active_asn: null,
     missing_member_fields: [],
     submissions: [],
+    has_operator_signature: false,
+    has_member_signature: false,
+    member_signature_updated_at: "",
   });
   const [selectedAsn, setSelectedAsn] = useState("");
   const [selectedFile, setSelectedFile] = useState(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [esignSubmitting, setEsignSubmitting] = useState(false);
+  const [memberSigBusy, setMemberSigBusy] = useState(false);
+  const [memberSigPreviewUrl, setMemberSigPreviewUrl] = useState("");
   const [downloadingId, setDownloadingId] = useState(null);
   const [subSearch, setSubSearch] = useState("");
   const [subPage, setSubPage] = useState(1);
   const [subPageSize, setSubPageSize] = useState(10);
   const fileInputRef = useRef(null);
+  const memberSigInputRef = useRef(null);
+
+  const loadMemberSigPreview = useCallback(async (exists) => {
+    if (!exists) {
+      setMemberSigPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return "";
+      });
+      return;
+    }
+    try {
+      const token = getAuthToken();
+      const res = await fetch(`/api/v1/contracts/my-signature?t=${Date.now()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      setMemberSigPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return url;
+      });
+    } catch {
+      // ignore preview error
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      setMemberSigPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return "";
+      });
+    };
+  }, []);
 
   const loadStatus = useCallback(
     async (silent = false) => {
@@ -84,6 +127,7 @@ export default function ContractsPage() {
       try {
         const res = await apiGet("/contracts/status");
         const asns = Array.isArray(res?.asns) ? res.asns : [];
+        const hasMemSig = Boolean(res?.has_member_signature);
         setData({
           contract_required: Boolean(res?.contract_required),
           contract_title: res?.contract_title || "INTERCONNECTION AGREEMENT",
@@ -92,7 +136,11 @@ export default function ContractsPage() {
           active_asn: res?.active_asn ?? null,
           missing_member_fields: Array.isArray(res?.missing_member_fields) ? res.missing_member_fields : [],
           submissions: Array.isArray(res?.submissions) ? res.submissions : [],
+          has_operator_signature: Boolean(res?.has_operator_signature),
+          has_member_signature: hasMemSig,
+          member_signature_updated_at: res?.member_signature_updated_at || "",
         });
+        loadMemberSigPreview(hasMemSig);
         setSelectedAsn((prev) => {
           if (prev && (asns.length === 0 || asns.map(String).includes(String(prev)))) {
             return prev;
@@ -109,8 +157,88 @@ export default function ContractsPage() {
         setLoading(false);
       }
     },
-    [toast]
+    [toast, loadMemberSigPreview]
   );
+
+  const handleUploadMemberSig = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setMemberSigBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const token = getAuthToken();
+      const res = await fetch("/api/v1/contracts/my-signature", {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: fd,
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.detail || `Upload failed (HTTP ${res.status})`);
+      toast({
+        icon: "success",
+        title: "Participant Signature Uploaded",
+        text: "Your private PNG signature will be embedded on your Interconnection Agreement PDFs.",
+      });
+      await loadStatus(true);
+    } catch (err) {
+      swal({ icon: "error", title: "Signature Upload Failed", text: err.message });
+    } finally {
+      setMemberSigBusy(false);
+    }
+  };
+
+  const handleDeleteMemberSig = async () => {
+    const ok = await swal({
+      icon: "warning",
+      title: "Remove Your Signature?",
+      text: "Your Agreement PDFs will revert to a blank participant signature line.",
+      confirmText: "Remove Signature",
+      cancelText: "Cancel",
+    });
+    if (!ok) return;
+    setMemberSigBusy(true);
+    try {
+      await apiSend("/contracts/my-signature", "DELETE");
+      toast({ icon: "success", title: "Participant Signature Removed", text: "Your signature file has been deleted." });
+      await loadStatus(true);
+    } catch (err) {
+      swal({ icon: "error", title: "Remove Failed", text: err.message });
+    } finally {
+      setMemberSigBusy(false);
+    }
+  };
+
+  const handleESignSubmit = async () => {
+    const asnNum = Number(String(selectedAsn).replace(/[^0-9]/g, ""));
+    if (!asnNum || asnNum < 1) {
+      toast({ icon: "warning", title: "Select an ASN", text: "Please select a valid ASN first." });
+      return;
+    }
+    const ok = await swal({
+      icon: "info",
+      title: `E-Sign & Submit AS${asnNum} Agreement?`,
+      text: "This will generate the Interconnection Agreement countersigned with your uploaded ISP signature PNG and queue it for Exchange NOC approval.",
+      confirmText: "E-Sign & Submit",
+      cancelText: "Cancel",
+    });
+    if (!ok) return;
+    setEsignSubmitting(true);
+    try {
+      await apiSend("/contracts/submit-with-signature", "POST", { asn: asnNum });
+      toast({
+        icon: "success",
+        title: "Signed Agreement Submitted",
+        text: `Your e-signed Interconnection Agreement for AS${asnNum} is queued for exchange review.`,
+      });
+      await loadStatus(true);
+    } catch (err) {
+      swal({ icon: "error", title: "Submission Failed", text: err.message });
+    } finally {
+      setEsignSubmitting(false);
+    }
+  };
 
   useEffect(() => {
     loadStatus();
@@ -426,8 +554,63 @@ export default function ContractsPage() {
               <div className="font-semibold text-slate-800">{data.contract_title}</div>
               <div>{data.contract_subtitle}</div>
               <p className="pt-1 text-slate-500 leading-relaxed">
-                Click below to render the latest auto-filled PDF (including Annex A party details and dual signature blocks). Print or digitally sign the document, then upload it in Step 2.
+                Click below to render the latest auto-filled PDF (including Annex A party details and dual signature blocks). Upload your own ISP signature PNG below for digital signing, or print, wet-sign, and upload the PDF in Step 2.
               </p>
+            </div>
+
+            {/* Participant ISP Self-Uploaded Signature (Private to Logged-In Account) */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <FileSignature className="h-4 w-4 text-emerald-600 shrink-0" />
+                  <span className="font-bold text-slate-900">Your Authorized ISP Signature (Optional Transparent PNG)</span>
+                </div>
+                {data.has_member_signature ? (
+                  <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                    Uploaded
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-500">
+                    Not Uploaded
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Stored strictly private to your account. Upload your own transparent PNG signature to automatically populate the Participant signature block on your generated Agreement PDF.
+              </p>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {data.has_member_signature && memberSigPreviewUrl && (
+                  <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 shadow-sm" style={{ backgroundColor: "#ffffff" }}>
+                    <img src={memberSigPreviewUrl} alt="Your ISP Signature" className="h-9 max-w-[130px] object-contain" />
+                  </div>
+                )}
+                <input
+                  ref={memberSigInputRef}
+                  type="file"
+                  accept="image/png"
+                  onChange={handleUploadMemberSig}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => memberSigInputRef.current?.click()}
+                  disabled={memberSigBusy}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  {memberSigBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5 text-sky-600" />}
+                  {data.has_member_signature ? "Replace PNG" : "Upload PNG Signature"}
+                </button>
+                {data.has_member_signature && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteMemberSig}
+                    disabled={memberSigBusy}
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Remove
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
@@ -517,14 +700,27 @@ export default function ContractsPage() {
             </div>
           </div>
 
-          <button
-            type="submit"
-            disabled={uploading || !selectedFile || !selectedAsn}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-          >
-            {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-            {uploading ? "Uploading Signed PDF..." : "Submit Signed Agreement for Review"}
-          </button>
+          <div className="space-y-2">
+            {data.has_member_signature && (
+              <button
+                type="button"
+                onClick={handleESignSubmit}
+                disabled={esignSubmitting || !selectedAsn}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+              >
+                {esignSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileSignature className="h-4 w-4" />}
+                {esignSubmitting ? "Submitting E-Signed Agreement..." : "E-Sign & Submit Using Your Uploaded Signature"}
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={uploading || !selectedFile || !selectedAsn}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+              {uploading ? "Uploading Signed PDF..." : "Submit Signed Agreement for Review"}
+            </button>
+          </div>
         </form>
       </div>
 

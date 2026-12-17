@@ -13,6 +13,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GNU%20GPL%20v3.0-0284c7?style=for-the-badge" alt="GNU GPL v3.0 License" /></a>
   <img src="https://img.shields.io/badge/Open%20Source-IXP%20Manager-0f172a?style=for-the-badge" alt="Open Source IXP Manager" />
   <img src="https://img.shields.io/badge/Euro--IX-IX--F%20v1.0-047857?style=for-the-badge" alt="Euro-IX IX-F v1.0" />
+  <img src="https://img.shields.io/badge/Virtual%20POS-24%20Gateways%20%C2%B7%204%20Continents-635bff?style=for-the-badge" alt="24 Virtual POS Gateways across 4 Continents" />
   <img src="https://img.shields.io/badge/Languages-30%20European-10b981?style=for-the-badge" alt="30 European Languages" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-4f46e5?style=for-the-badge" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Agentic-4%2F4%20ARD%20%2B%20llms.txt-0d9488?style=for-the-badge" alt="4/4 Agentic Discovery" />
@@ -20,7 +21,7 @@
 
 <p align="center">
   <a href="#quick-start-1-command-docker--podman-deployment">Quick Start</a> •
-  <a href="#supported-virtual-pos--payment-providers-v52">Virtual POS</a> •
+  <a href="#supported-virtual-pos--payment-providers-v52">Virtual POS (24)</a> •
   <a href="#openix-vs-legacy-ixp-manager--feature-comparison">IXP Manager Comparison</a> •
   <a href="#visual-walkthrough-light--dark-mode">Screenshots (65)</a> •
   <a href="#migrating-from-legacy-ixp-manager">Migrate from IXP Manager</a> •
@@ -32,44 +33,145 @@
 
 ## Supported Virtual POS & Payment Providers (v5.2)
 
-OpenIX **v5.2.0** introduces an optional (**default OFF**), multi-tenant **Commerce, Billing & Automated IX Delivery** suite where every IXP operator collects directly into their own merchant account (OpenIX is never a shared treasury or payment intermediary). Provider eligibility is strictly enforced by **merchant incorporation country × account capability × invoice currency** (verified against official docs `2026-12-16`):
+OpenIX **v5.2.0** introduces an optional (**default OFF**), multi-tenant **Commerce, Billing & Automated IX Delivery** suite supporting **24 Virtual POS Gateways across 4 Continents** (plus optional **Manual Bank Wire / IBAN / SEPA** and extensible interface-only adapters). Every IXP operator collects directly into their own merchant account (OpenIX is never a shared treasury or payment intermediary). Provider eligibility is strictly enforced by **merchant incorporation country × account capability × invoice currency** (verified against official docs `2026-12-16`):
+
+### Europe (6)
 
 <table align="center">
   <tr>
     <td align="center" width="33%" style="padding:14px 20px;">
-      <img src="frontend/public/brand/pos/stripe.svg" alt="Stripe Embedded Checkout & Elements" height="40" /><br/>
-      <sub><strong>Stripe</strong> · Global / EU</sub>
+      <img src="frontend/public/brand/pos/stripe.svg" alt="Stripe" height="40" /><br/>
+      <sub><strong>Stripe</strong> · EU / UK / Global</sub>
     </td>
     <td align="center" width="33%" style="padding:14px 20px;">
-      <img src="frontend/public/brand/pos/paypal.svg" alt="PayPal Advanced Checkout & Card Fields" height="40" /><br/>
-      <sub><strong>PayPal</strong> · Global / EU</sub>
+      <img src="frontend/public/brand/pos/adyen.svg" alt="Adyen" height="40" /><br/>
+      <sub><strong>Adyen</strong> · EU / UK / Global</sub>
     </td>
     <td align="center" width="33%" style="padding:14px 20px;">
-      <img src="frontend/public/brand/pos/iyzico.svg" alt="iyzico Checkout Form iframe (Turkey)" height="40" /><br/>
-      <sub><strong>iyzico</strong> · Turkey (TR)</sub>
+      <img src="frontend/public/brand/pos/mollie.svg" alt="Mollie" height="40" /><br/>
+      <sub><strong>Mollie</strong> · EEA / UK / CH</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="33%" style="padding:14px 20px;">
-      <img src="frontend/public/brand/pos/paytr.svg" alt="PayTR iFrame API (Turkey)" height="40" /><br/>
-      <sub><strong>PayTR</strong> · Turkey (TR)</sub>
+      <img src="frontend/public/brand/pos/iyzico.svg" alt="iyzico" height="40" /><br/>
+      <sub><strong>iyzico</strong> · Türkiye (#1 TR)</sub>
     </td>
     <td align="center" width="33%" style="padding:14px 20px;">
-      <img src="frontend/public/brand/pos/mollie.svg" alt="Mollie Components (EEA / UK / CH)" height="40" /><br/>
-      <sub><strong>Mollie</strong> · EEA / UK / CH</sub>
+      <img src="frontend/public/brand/pos/paytr.svg" alt="PayTR" height="40" /><br/>
+      <sub><strong>PayTR</strong> · Türkiye (#2 TR)</sub>
     </td>
     <td align="center" width="33%" style="padding:14px 20px;">
-      <img src="frontend/public/brand/pos/adyen.svg" alt="Adyen Web Drop-in (Global / EU)" height="40" /><br/>
-      <sub><strong>Adyen</strong> · Global / EU</sub>
+      <img src="frontend/public/brand/pos/worldpay.svg" alt="Worldpay" height="40" /><br/>
+      <sub><strong>Worldpay</strong> · UK / EU / Global</sub>
     </td>
   </tr>
 </table>
 
-- **Turkey-Incorporated Operators (`TR`):** **iyzico** Checkout Form iframe & **PayTR** iFrame API (+ optional manual Bank Wire). Stripe and PayPal are strictly blocked for `TR` legal entities per official provider availability.
-- **European & Global Operators (`EEA / UK / CH / US / Global`):** **Stripe** Embedded Checkout/Elements, **PayPal** Advanced Checkout/Card Fields, **Mollie** Components, and **Adyen** Web Drop-in (+ optional Bank Wire; `Checkout.com` & `Direct Bank POS` adapter interfaces remain hidden until officially verified).
+### Americas (6)
+
+<table align="center">
+  <tr>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/paypal.svg" alt="PayPal" height="40" /><br/>
+      <sub><strong>PayPal</strong> · US / CA / Global</sub>
+    </td>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/square.svg" alt="Square" height="40" /><br/>
+      <sub><strong>Square</strong> · US / CA / UK / AU</sub>
+    </td>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/braintree.svg" alt="Braintree" height="40" /><br/>
+      <sub><strong>Braintree</strong> · US / CA / EU / AU</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/mercadopago.svg" alt="Mercado Pago" height="40" /><br/>
+      <sub><strong>Mercado Pago</strong> · BR / MX / AR / LatAm</sub>
+    </td>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/authorize_net.svg" alt="Authorize.Net" height="40" /><br/>
+      <sub><strong>Authorize.Net</strong> · US / CA / UK / EU</sub>
+    </td>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/dlocal.svg" alt="dLocal" height="40" /><br/>
+      <sub><strong>dLocal</strong> · LatAm / Emerging Global</sub>
+    </td>
+  </tr>
+</table>
+
+### Asia & MENA (6)
+
+<table align="center">
+  <tr>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/razorpay.svg" alt="Razorpay" height="40" /><br/>
+      <sub><strong>Razorpay</strong> · India / MY / SG</sub>
+    </td>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/alipay_plus.svg" alt="Alipay+" height="40" /><br/>
+      <sub><strong>Alipay+</strong> · APAC / CN / SG / JP</sub>
+    </td>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/paytabs.svg" alt="PayTabs" height="40" /><br/>
+      <sub><strong>PayTabs</strong> · UAE / KSA / MENA</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/xendit.svg" alt="Xendit" height="40" /><br/>
+      <sub><strong>Xendit</strong> · ID / PH / MY / TH / VN / SG</sub>
+    </td>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/paytm.svg" alt="Paytm" height="40" /><br/>
+      <sub><strong>Paytm</strong> · India</sub>
+    </td>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/midtrans.svg" alt="Midtrans" height="40" /><br/>
+      <sub><strong>Midtrans</strong> · Indonesia / SEA</sub>
+    </td>
+  </tr>
+</table>
+
+### Africa (6)
+
+<table align="center">
+  <tr>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/paystack.svg" alt="Paystack" height="40" /><br/>
+      <sub><strong>Paystack</strong> · NG / GH / ZA / KE / CI</sub>
+    </td>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/flutterwave.svg" alt="Flutterwave" height="40" /><br/>
+      <sub><strong>Flutterwave</strong> · Pan-Africa</sub>
+    </td>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/payfast.svg" alt="Payfast" height="40" /><br/>
+      <sub><strong>Payfast</strong> · South Africa</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/paymob.svg" alt="Paymob" height="40" /><br/>
+      <sub><strong>Paymob</strong> · EG / UAE / KSA / PK</sub>
+    </td>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/dpo_pay.svg" alt="DPO Pay" height="40" /><br/>
+      <sub><strong>DPO Pay</strong> · 20+ African Markets</sub>
+    </td>
+    <td align="center" width="33%" style="padding:14px 20px;">
+      <img src="frontend/public/brand/pos/pesapal.svg" alt="Pesapal" height="40" /><br/>
+      <sub><strong>Pesapal</strong> · KE / UG / TZ / East Africa</sub>
+    </td>
+  </tr>
+</table>
+
+- **4-Continent Regional & Global Eligibility Matrix:** Every gateway enforces strict merchant-country and currency gating — e.g., **Türkiye (`TR`)** operators use **iyzico** & **PayTR** (while Stripe/PayPal remain blocked for `TR` legal entities per official provider availability); **Europe** operators connect **Stripe, Adyen, Mollie & Worldpay**; **Americas** operators connect **PayPal, Square, Braintree, Mercado Pago, Authorize.Net & dLocal**; **Asia & MENA** operators connect **Razorpay, Alipay+, PayTabs, Xendit, Paytm & Midtrans**; and **Africa** operators connect **Paystack, Flutterwave, Payfast, Paymob, DPO Pay & Pesapal**.
+- **Manual Bank Wire & Extensible Adapter Interfaces:** Optional **Manual Bank Wire / IBAN / SEPA** direct settlement is available globally alongside interface-only extensible adapters (**Checkout.com** & **Direct Bank POS**), which remain hidden until officially verified.
 - **Zero-Trust Payment Architecture:** Encrypted secret vault at rest (PBKDF2-HMAC-SHA256 + Encrypt-then-MAC), zero PAN/CVV storage/logging, 9-step sandbox-vs-live setup wizard (`Tested` ≠ `Live Ready`), authoritative server webhook + status verification, idempotent duplicate/out-of-order guards, and concurrent dual-payment overpayment reconciliation.
 
-## What's New in v5.2.0 — Multi-Tenant Commerce, Virtual POS, Auto IX Delivery, +7/+30 Dunning, MCP v2 & Authentic Router/OS Logos
+## What's New in v5.2.0 — Multi-Tenant Commerce, 24 Virtual POS Gateways (4 Continents), Auto IX Delivery, +7/+30 Dunning, MCP v2 & Authentic Router/OS Logos
 
 - **Multi-Tenant Store, Quotes, 30-Day Trials & Integer Decimal Billing (Default OFF):** Supports `ix_port`, `ix_vlan`, `capacity_upgrade` (with clear Physical Port Speed vs Service Rate Limit separation — e.g. `60 Gbit/s` service rate limit on 100G optic), and `ip_transit`; `Fixed`, `Quote` (immutable snapshot), `Free` (enforces contract & inventory), and `Trial` (`100 Mbit/s / 30d`, no card, 1 per ASN, clock starts only on delivery); atomic VLAN/IP/port reservation locks; integer minor-unit `Decimal` tax math; distinct **Internal Invoice PDF**, **Payment Receipt PDF**, and **Official e-Document** status.
 - **Automated IX VLAN Provisioning, IPv4/IPv6 QA & Deduplicated NOC Tickets:** 5-gate pre-flight verification, config diff + rollback plan, idempotent retry without re-allocating resources, independent IPv4 & IPv6 quality checks with configurable per-PoP thresholds (`Not Configured` when unset), zero-prefix routing policy respect, and strictly **one deduplicated `[SVC-{id}]` NOC ticket** per service.
@@ -94,7 +196,7 @@ Network operators searching for an **open source IXP manager** or a modern alter
 
 ### Core Capabilities at a Glance
 
-| Category | Built-In OpenIX v4.0 Capabilities |
+| Category | Built-In OpenIX v5.2 Capabilities |
 | :--- | :--- |
 | **Visual Page Builder & 4 Themes** | Elementor-style 3-pane Kanban drag-and-drop builder, 4 distinct Homepage Theme Models (*Editorial Slider, Swiss Enterprise, Bento Modern, Minimal Carrier*), custom `/p/:slug` pages, dynamic Mega-Menu & Footer designer, Light/Dark mode, and full 30-language i18n. |
 | **Speed Test & ASN Nodes** | Wire-speed multi-stream Download/Upload, RFC 3550 Jitter, Min/Avg/Median/P95/P99 RTT, Packet Loss, Loaded Latency & **Bufferbloat Grading (A+–D)**, MikroTik RouterOS `/ping` & `/tool bandwidth-test` probes, plus a **1-Line Bash Agent** allowing verified ASN members to host their own Speed Test VPS nodes. |
@@ -108,7 +210,7 @@ Network operators searching for an **open source IXP manager** or a modern alter
 
 ## Visual Walkthrough (Light & Dark Mode)
 
-> All screenshots below are captured from a clean OpenIX v4.0 instance using RFC 5398 documentation ASNs (`AS64512`–`AS64518`) and RFC 5737 documentation prefixes (`192.0.2.0/24`, `2001:db8::/64`).
+> All screenshots below are captured from a clean OpenIX v5.2 instance using RFC 5398 documentation ASNs (`AS64512`–`AS64518`) and RFC 5737 documentation prefixes (`192.0.2.0/24`, `2001:db8::/64`).
 
 ### 1. Public Homepage — 4 Built-In Theme Models & Dark Mode
 | Editorial Slider (Light) | Editorial Slider (Dark) |
@@ -192,7 +294,7 @@ Network operators searching for an **open source IXP manager** or a modern alter
 
 ---
 
-### 7. v5.2 Multi-Tenant Commerce, 9-Step Virtual POS Wizard, +7/+30 Dunning, MCP v2 & Authentic Router/OS Logos
+### 7. v5.2 Multi-Tenant Commerce, 24 Virtual POS Gateways (4 Continents), +7/+30 Dunning, MCP v2 & Authentic Router/OS Logos
 | 9-Step Virtual POS & Payment Setup Wizard (Dark) | Authentic Linux / MikroTik / Cisco / Juniper / Arista / Huawei Logos (Dark) |
 | :---: | :---: |
 | ![Admin Payment Wizard Dark](docs/screenshots/27-admin-commerce-wizard-dark.png) | ![Authentic Router Logos Dark](docs/screenshots/31-members-authentic-router-logos-dark.png) |
@@ -280,14 +382,14 @@ git clone https://github.com/openix-platform/OpenIX.git
 cd OpenIX
 
 # Build & run on your preferred host port (default 8080)
-docker build -t openix:v4.0 .
+docker build -t openix:v5.2.0 .
 docker run -d \
   --name openix \
   --restart unless-stopped \
   -p 8080:8080 \
   -v openix_data:/data \
   -e OPENIX_JWT_SECRET="$(openssl rand -hex 32)" \
-  openix:v4.0
+  openix:v5.2.0
 ```
 
 Then open `http://<your-server-ip>:8080/setup` to complete the guided installation wizard (including PeeringDB OAuth2 credentials, Exchange Legal Info for PDF Agreements, and Theme selection).

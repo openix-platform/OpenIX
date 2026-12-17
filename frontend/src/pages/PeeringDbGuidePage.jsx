@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import React, { useEffect, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowDown,
   ArrowLeft,
@@ -11,13 +11,19 @@ import {
   Globe,
   KeyRound,
   Lock,
+  Moon,
   Network,
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Sun,
+  X,
 } from "lucide-react";
 import PublicShell from "../components/PublicShell";
 import PeeringDBLogo from "../components/PeeringDBLogo";
+import OpenIXMark from "../components/OpenIXMark";
+import LanguagePicker from "../components/LanguagePicker";
+import { apiGet } from "../lib/api";
 import { useAlerts } from "../lib/alerts";
 
 const PEERINGDB_APPS_URL = "https://www.peeringdb.com/oauth2/applications/";
@@ -25,8 +31,55 @@ const OAUTH_SCOPES = "profile email networks";
 
 export default function PeeringDbGuidePage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const alerts = useAlerts();
   const [copiedKey, setCopiedKey] = useState("");
+  const fromSetup = searchParams.get("from") === "setup";
+  const [setupCompleted, setSetupCompleted] = useState(() => {
+    if (typeof window !== "undefined" && window.__OPENIX_BOOT__?.setup_status) {
+      return Boolean(window.__OPENIX_BOOT__.setup_status.setup_completed);
+    }
+    return fromSetup ? false : null;
+  });
+  const [dark, setDark] = useState(() => {
+    try {
+      return localStorage.getItem("openix_color_mode") === "dark";
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    if (fromSetup || setupCompleted !== null) return undefined;
+    let cancelled = false;
+    apiGet("/setup/status")
+      .then((s) => {
+        if (!cancelled) setSetupCompleted(Boolean(s?.setup_completed));
+      })
+      .catch(() => {
+        if (!cancelled) setSetupCompleted(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fromSetup, setupCompleted]);
+
+  const isStandalone = fromSetup || setupCompleted === false;
+
+  useEffect(() => {
+    if (!isStandalone) return;
+    document.documentElement.classList.toggle("dark", dark);
+  }, [isStandalone, dark]);
+
+  const toggleStandaloneDark = () => {
+    const next = !dark;
+    setDark(next);
+    try {
+      localStorage.setItem("openix_color_mode", next ? "dark" : "light");
+    } catch {
+      /* ignore */
+    }
+  };
 
   const origin =
     typeof window !== "undefined" && window.location?.origin
@@ -61,30 +114,46 @@ export default function PeeringDbGuidePage() {
   };
 
   const handleBack = () => {
+    if (window.opener || fromSetup) {
+      window.close();
+      setTimeout(() => {
+        if (!window.closed) {
+          navigate(isStandalone ? "/setup" : "/", { replace: true });
+        }
+      }, 120);
+      return;
+    }
     if (window.history.length > 1) {
       navigate(-1);
     } else {
-      navigate("/");
+      navigate(isStandalone ? "/setup" : "/");
     }
   };
 
-  return (
-    <PublicShell>
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8 text-xs min-w-0">
-        {/* Top Navigation Bar & Title */}
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={handleBack}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" /> Back
-            </button>
-            <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-semibold text-emerald-700">
-              <ShieldCheck className="h-3.5 w-3.5" /> IXP Administrator Setup Guide
-            </div>
+  const content = (
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8 text-xs min-w-0">
+      {/* Top Navigation Bar & Title */}
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={handleBack}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            {window.opener || fromSetup ? (
+              <>
+                <X className="h-3.5 w-3.5" /> Close / Back to Setup
+              </>
+            ) : (
+              <>
+                <ArrowLeft className="h-3.5 w-3.5" /> Back
+              </>
+            )}
+          </button>
+          <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-semibold text-emerald-700">
+            <ShieldCheck className="h-3.5 w-3.5" /> IXP Administrator Setup Guide
           </div>
+        </div>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 space-y-3">
             <div className="flex flex-wrap items-center gap-3">
@@ -296,39 +365,39 @@ export default function PeeringDbGuidePage() {
 
                   {/* Field: Client ID (Highlighted Callout #1) */}
                   <div className="rounded-lg border-2 border-emerald-400 bg-emerald-50/60 p-2.5 space-y-1">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider">
                         Client id
                       </span>
-                      <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                      <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[9px] font-bold text-white shrink-0">
                         FIELD A
                       </span>
                     </div>
                     <div
-                      className="rounded border border-emerald-200 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-700 select-none"
+                      className="rounded border border-emerald-200 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-700 select-none overflow-hidden"
                       aria-label="Blurred placeholder Client ID"
                       data-no-translate="1"
                     >
-                      <span className="blur-[3px] inline-block">pdb_9xK4mN8pQ2rT7vW1zA5cE3gH</span>
+                      <span className="blur-[3px] inline-block max-w-full truncate">pdb_9xK4mN8pQ2rT7vW1zA5cE3gH</span>
                     </div>
                   </div>
 
                   {/* Field: Client Secret (Highlighted Callout #2) */}
                   <div className="rounded-lg border-2 border-sky-400 bg-sky-50/60 p-2.5 space-y-1">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[10px] font-bold text-sky-800 uppercase tracking-wider">
                         Client secret
                       </span>
-                      <span className="rounded bg-sky-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                      <span className="rounded bg-sky-600 px-1.5 py-0.5 text-[9px] font-bold text-white shrink-0">
                         FIELD B
                       </span>
                     </div>
                     <div
-                      className="rounded border border-sky-200 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-700 select-none"
+                      className="rounded border border-sky-200 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-700 select-none overflow-hidden"
                       aria-label="Blurred placeholder Client Secret"
                       data-no-translate="1"
                     >
-                      <span className="blur-[3px] inline-block">sec_L8wY4nB2vM6jK9dF1sP0xR3tU7q</span>
+                      <span className="blur-[3px] inline-block max-w-full truncate">sec_L8wY4nB2vM6jK9dF1sP0xR3tU7q</span>
                     </div>
                   </div>
 
@@ -416,9 +485,9 @@ export default function PeeringDbGuidePage() {
                 </div>
 
                 <div className="rounded-lg border border-emerald-300 bg-emerald-50/50 p-3 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[10px] font-bold text-emerald-800 uppercase">PeeringDB Client ID</span>
-                    <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                    <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[9px] font-bold text-white shrink-0">
                       ← FIELD A
                     </span>
                   </div>
@@ -428,9 +497,9 @@ export default function PeeringDbGuidePage() {
                 </div>
 
                 <div className="rounded-lg border border-sky-300 bg-sky-50/50 p-3 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[10px] font-bold text-sky-800 uppercase">PeeringDB Client Secret</span>
-                    <span className="rounded bg-sky-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                    <span className="rounded bg-sky-600 px-1.5 py-0.5 text-[9px] font-bold text-white shrink-0">
                       ← FIELD B
                     </span>
                   </div>
@@ -507,7 +576,15 @@ export default function PeeringDbGuidePage() {
             onClick={handleBack}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
-            <ArrowLeft className="h-3.5 w-3.5" /> Return to Previous Page
+            {window.opener || fromSetup ? (
+              <>
+                <X className="h-3.5 w-3.5" /> Close &amp; Return to Setup
+              </>
+            ) : (
+              <>
+                <ArrowLeft className="h-3.5 w-3.5" /> Return to Previous Page
+              </>
+            )}
           </button>
           <a
             href={PEERINGDB_APPS_URL}
@@ -519,6 +596,46 @@ export default function PeeringDbGuidePage() {
           </a>
         </div>
       </div>
-    </PublicShell>
   );
+
+  if (isStandalone) {
+    return (
+      <div className="min-h-screen bg-slate-50 text-slate-900">
+        <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
+          <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <OpenIXMark className="h-7 w-7 text-sky-600 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-slate-900 truncate">OpenIX Setup Documentation</div>
+                <div className="text-[11px] text-slate-500 truncate">PeeringDB OAuth2 Integration Guide</div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <LanguagePicker />
+              <button
+                type="button"
+                onClick={toggleStandaloneDark}
+                aria-label={dark ? "Switch to Light Mode" : "Switch to Dark Mode"}
+                title={dark ? "Switch to Light Mode" : "Switch to Dark Mode"}
+                className="rounded-lg border border-slate-200 bg-white p-2 text-slate-700 hover:bg-slate-50 shadow-sm"
+              >
+                {dark ? <Sun className="h-4 w-4 text-amber-500" /> : <Moon className="h-4 w-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={handleBack}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-sm"
+              >
+                {window.opener || fromSetup ? <X className="h-3.5 w-3.5" /> : <ArrowLeft className="h-3.5 w-3.5" />}
+                <span>{window.opener || fromSetup ? "Close" : "Back"}</span>
+              </button>
+            </div>
+          </div>
+        </header>
+        <main>{content}</main>
+      </div>
+    );
+  }
+
+  return <PublicShell>{content}</PublicShell>;
 }

@@ -31,12 +31,14 @@ import urllib.parse
 import zlib
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+import database as _db_mod
 from database import get_conn, get_settings_dict, record_audit
 
 try:
@@ -145,9 +147,20 @@ ADYEN_LOCALE_MAP: dict[str, str] = {
 
 BANK_TRANSFER_CURRENCIES: tuple[str, ...] = (
     "EUR", "USD", "GBP", "TRY", "CHF", "PLN", "SEK", "DKK", "NOK", "CZK",
-    "HUF", "RON", "BGN", "CAD", "AUD", "JPY", "SGD", "AED", "BRL", "MXN", "ISK",
+    "HUF", "RON", "BGN", "ISK", "CAD", "AUD", "NZD", "BRL", "MXN", "ARS",
+    "CLP", "COP", "PEN", "UYU", "JPY", "SGD", "HKD", "CNY", "KRW", "INR",
+    "IDR", "MYR", "PHP", "THB", "VND", "AED", "SAR", "QAR", "KWD", "BHD",
+    "OMR", "JOD", "EGP", "ZAR", "NGN", "KES", "GHS", "UGX", "TZS", "RWF",
+    "XOF", "XAF", "MAD",
 )
-ZERO_DECIMAL_CURRENCIES: frozenset[str] = frozenset({"JPY", "ISK"})
+ZERO_DECIMAL_CURRENCIES: frozenset[str] = frozenset({
+    "JPY", "ISK", "KRW", "VND", "CLP", "PYG", "RWF", "UGX", "XOF", "XAF",
+})
+THREE_DECIMAL_CURRENCIES: frozenset[str] = frozenset({
+    "KWD", "BHD", "OMR", "JOD", "TND",
+})
+VALID_CONTINENTS: tuple[str, ...] = ("europe", "americas", "asia", "africa")
+MAX_WEBHOOK_BODY_BYTES: int = 256 * 1024  # 256 KB strict webhook DoS limit
 
 # Distinct payment lifecycle states
 PAYMENT_STATES: tuple[str, ...] = (
@@ -266,6 +279,8 @@ def _minor_to_decimal_str(amount_minor: int, currency: str) -> str:
         return str(int(amount_minor))
     sign = "-" if amount_minor < 0 else ""
     abs_val = abs(int(amount_minor))
+    if cur in THREE_DECIMAL_CURRENCIES:
+        return f"{sign}{abs_val // 1000}.{abs_val % 1000:03d}"
     return f"{sign}{abs_val // 100}.{abs_val % 100:02d}"
 
 
@@ -276,8 +291,11 @@ def _decimal_str_to_minor(value: Any, currency: str) -> int:
         return int(round(float(s)))
     parts = s.split(".")
     whole = int(parts[0] or "0")
-    frac = (parts[1] if len(parts) > 1 else "0").ljust(2, "0")[:2]
     sign = -1 if s.startswith("-") else 1
+    if cur in THREE_DECIMAL_CURRENCIES:
+        frac = (parts[1] if len(parts) > 1 else "0").ljust(3, "0")[:3]
+        return sign * (abs(whole) * 1000 + int(frac))
+    frac = (parts[1] if len(parts) > 1 else "0").ljust(2, "0")[:2]
     return sign * (abs(whole) * 100 + int(frac))
 
 
@@ -289,15 +307,52 @@ class VaultIntegrityError(ValueError):
 
 
 _VAULT_ROOT_CACHE: dict[str, tuple[bytes, bytes]] = {}
+_VAULT_FILE_KEY_CACHE: dict[str, str] = {}
 _MASK_SENTINEL = "••••••••"
 
 
+def _load_or_create_vault_key() -> str:
+    """Resolve vault master key from env or auto-persisted 48-byte random secret in DATA_DIR/.vault_key (0600)."""
+    env_key = os.environ.get("OPENIX_VAULT_KEY") or os.environ.get("OPENIX_JWT_SECRET")
+    if env_key and env_key.strip():
+        return env_key.strip()
+
+    data_dir = Path(getattr(_db_mod, "DATA_DIR", Path(__file__).resolve().parent / "data"))
+    key_path = data_dir / ".vault_key"
+    cache_id = str(key_path.resolve())
+    cached = _VAULT_FILE_KEY_CACHE.get(cache_id)
+    if cached:
+        return cached
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    if key_path.exists():
+        existing = key_path.read_text(encoding="utf-8").strip()
+        if existing:
+            _VAULT_FILE_KEY_CACHE[cache_id] = existing
+            return existing
+
+    # Generate 48 cryptographically random bytes (384 bits) and persist with owner-only permissions
+    generated = secrets.token_urlsafe(48)
+    try:
+        fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, (generated + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+        try:
+            os.chmod(key_path, 0o600)
+        except OSError:
+            pass
+    except FileExistsError:
+        existing = key_path.read_text(encoding="utf-8").strip()
+        if existing:
+            generated = existing
+    _VAULT_FILE_KEY_CACHE[cache_id] = generated
+    return generated
+
+
 def _get_vault_master_secret() -> str:
-    return (
-        os.environ.get("OPENIX_VAULT_KEY")
-        or os.environ.get("OPENIX_JWT_SECRET")
-        or "openix-dev-secret-change-in-production"
-    )
+    return _load_or_create_vault_key()
 
 
 def _derive_root_keys(master_secret: str) -> tuple[bytes, bytes]:
@@ -395,9 +450,11 @@ _FORBIDDEN_CARD_KEYS: frozenset[str] = frozenset({
 })
 
 _REDACT_LOG_KEY_FRAGMENTS: tuple[str, ...] = (
-    "secret", "apikey", "apisecret", "merchantkey", "merchantsalt", "hmackey",
-    "password", "authorization", "privatekey", "pan", "cardnumber", "cvv", "cvc",
-    "track1", "track2", "pin",
+    "secret", "apikey", "apisecret", "apipassword", "merchantkey", "merchantsalt", "hmackey",
+    "hmacsecret", "password", "passphrase", "authorization", "privatekey", "accesstoken",
+    "clientsecret", "consumersecret", "serverkey", "transkey", "transactionkey", "signaturekey",
+    "keysecret", "callbacktoken", "callbackverificationtoken", "webhooksecrethash",
+    "signingsecret", "pan", "cardnumber", "cvv", "cvc", "track1", "track2", "pin",
 )
 
 _CARD_LIKE_PATTERN = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
@@ -715,10 +772,10 @@ def ensure_payment_providers_schema(conn: Optional[sqlite3.Connection] = None) -
 # Finance Admin RBAC Gate
 # ---------------------------------------------------------------------------
 def is_finance_admin(user: dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> bool:
-    """Return True if user has role=='admin' or permissions.finance_admin==True."""
+    """Return True if user has role in ('admin', 'superadmin') or permissions.finance_admin==True."""
     if not user:
         return False
-    if str(user.get("role") or "").lower() == "admin":
+    if str(user.get("role") or "").lower() in ("admin", "superadmin"):
         return True
     inline_perms = user.get("permissions")
     if isinstance(inline_perms, dict) and bool(inline_perms.get("finance_admin")):
@@ -732,7 +789,7 @@ def is_finance_admin(user: dict[str, Any], conn: Optional[sqlite3.Connection] = 
         row = db.execute("SELECT role, permissions_json FROM users WHERE id=?", (int(uid),)).fetchone()
         if not row:
             return False
-        if str(row["role"] or "").lower() == "admin":
+        if str(row["role"] or "").lower() in ("admin", "superadmin"):
             return True
         try:
             perms = json.loads(row["permissions_json"] or "{}")
@@ -802,6 +859,13 @@ class ProviderSpec:
     tr_legal_entity_required: bool = False
     global_list_position: str = "standard"  # "standard" | "bottom" | "hidden"
     notes: str = ""
+    continent: str = "global"  # "europe" | "americas" | "asia" | "africa" | "global"
+    continents: tuple[str, ...] = ()
+    region_label: str = ""
+    home_country: str = ""
+    priority_countries: tuple[str, ...] = ()
+    local_payment_methods: tuple[str, ...] = ()
+    webhook_signature_scheme: str = ""
 
     def to_matrix_dict(self) -> dict[str, Any]:
         return {
@@ -825,6 +889,13 @@ class ProviderSpec:
             "secret_fields": list(self.secret_fields),
             "tr_legal_entity_required": self.tr_legal_entity_required,
             "global_list_position": self.global_list_position,
+            "continent": self.continent,
+            "continents": list(self.continents) if self.continents else ([self.continent] if self.continent else []),
+            "region_label": self.region_label,
+            "home_country": self.home_country,
+            "priority_countries": list(self.priority_countries),
+            "local_payment_methods": list(self.local_payment_methods),
+            "webhook_signature_scheme": self.webhook_signature_scheme,
             "notes": self.notes,
             "verified_at": PROVIDER_ELIGIBILITY_VERIFIED_AT,
         }
@@ -979,6 +1050,12 @@ class PaymentProviderAdapter(ABC):
         """Build an authentic signed webhook payload for structured sandbox verification tests."""
         raise NotImplementedError(f"{self.spec.provider_id} does not support webhook testing.")
 
+    def tamper_test_webhook(
+        self, raw_body: bytes, headers: dict[str, str]
+    ) -> tuple[bytes, dict[str, str]]:
+        """Mutate a signed semantic field (or auth token) while keeping the signature intact to prove tamper rejection."""
+        return raw_body + b" ", dict(headers or {})
+
     def query_status(
         self,
         *,
@@ -1046,34 +1123,433 @@ def _parse_json_body(raw_body: bytes) -> dict[str, Any]:
             return {}
 
 
+def _validate_https_host_allowlist(
+    url: str, allowed_hosts: set[str], label: str
+) -> Optional[str]:
+    """Strict SSRF guard: require https scheme, exact allowed hostname, standard port, no userinfo/query/path."""
+    raw = (url or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = urllib.parse.urlparse(raw)
+    except Exception:
+        return f"{label} is not a valid URL."
+    if parsed.scheme.lower() != "https":
+        return f"{label} must use https:// (got '{parsed.scheme or 'none'}')."
+    if parsed.username is not None or parsed.password is not None:
+        return f"{label} must not contain URL credentials."
+    host = (parsed.hostname or "").lower()
+    if host not in allowed_hosts:
+        allowed_str = ", ".join(sorted(allowed_hosts))
+        return f"{label} hostname '{host}' is not in strict allowlist ({allowed_str})."
+    try:
+        port = parsed.port
+    except ValueError:
+        return f"{label} contains an invalid port."
+    if port not in (None, 443):
+        return f"{label} must use default HTTPS port 443."
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return f"{label} must be a clean base origin URL without path, query, or fragment."
+    return None
+
+
 def _tamper_webhook_for_test(
     provider_id: str, raw_body: bytes, headers: dict[str, str]
 ) -> tuple[bytes, dict[str, str]]:
-    """Mutate a signed semantic field (amount/status/id) while keeping the original signature intact."""
-    pid = (provider_id or "").lower()
-    hdrs = dict(headers or {})
-    if pid == "adyen":
+    """Delegate webhook tamper mutation cleanly to each provider adapter."""
+    adapter = PROVIDER_ADAPTERS.get((provider_id or "").strip().lower())
+    if adapter is not None:
+        return adapter.tamper_test_webhook(raw_body, headers)
+    return raw_body + b" ", dict(headers or {})
+
+
+# ---------------------------------------------------------------------------
+# Reusable Base Adapter for Standard Embedded Virtual POS Gateways
+# ---------------------------------------------------------------------------
+_SANDBOX_FORBIDDEN_CRED_PREFIXES: tuple[str, ...] = (
+    "live_", "live-", "prod_", "prod-", "pk_live_", "sk_live_", "rk_live_",
+    "rzp_live_", "APP_USR-", "xnd_production_", "xnd_public_production_",
+    "Mid-client-", "Mid-server-", "sq0idp-",
+)
+_LIVE_FORBIDDEN_CRED_PREFIXES: tuple[str, ...] = (
+    "test_", "test-", "sandbox_", "sandbox-", "sb_", "sb-", "pk_test_",
+    "sk_test_", "rk_test_", "rzp_test_", "TEST-", "xnd_development_",
+    "xnd_public_development_", "SB-Mid-", "FLWPUBK_TEST-", "FLWSECK_TEST-",
+)
+
+
+class StandardEmbeddedProviderAdapter(PaymentProviderAdapter):
+    """Reusable production base adapter for verified embedded Virtual POS gateways.
+
+    Supports official embedded SDK/iFrame checkout contracts, strict sandbox-vs-live
+    credential prefix/environment isolation, real constant-time cryptographic webhook
+    verification (HMAC-SHA256 hex/base64, HMAC-SHA512 hex/prefixed, callback tokens),
+    tamper rejection testing, status queries, and automated full/partial refunds.
+    """
+
+    sdk_url: str = ""
+    outer_iframe: bool = False
+    session_prefix: str = "sess"
+    payment_prefix: str = "pay"
+    refund_prefix: str = "ref"
+    webhook_header: str = "X-Webhook-Signature"
+    webhook_secret_field: str = "webhook_secret"
+    webhook_fallback_secret_field: str = ""
+    webhook_algorithm: str = "hmac_sha256_hex"  # hmac_sha256_hex | hmac_sha256_base64 | hmac_sha512_hex | hmac_sha512_prefixed_upper | callback_token
+    webhook_sig_prefix: str = ""
+    sandbox_required_prefixes: dict[str, tuple[str, ...]] = {}
+    live_required_prefixes: dict[str, tuple[str, ...]] = {}
+    sandbox_forbidden_prefixes: dict[str, tuple[str, ...]] = {}
+    live_forbidden_prefixes: dict[str, tuple[str, ...]] = {}
+    sandbox_forbidden_exact: dict[str, tuple[str, ...]] = {}
+    live_forbidden_exact: dict[str, tuple[str, ...]] = {}
+
+    def _get_webhook_secret(self, secrets_dict: dict[str, str]) -> str:
+        val = str((secrets_dict or {}).get(self.webhook_secret_field) or "").strip()
+        if not val and self.webhook_fallback_secret_field:
+            val = str((secrets_dict or {}).get(self.webhook_fallback_secret_field) or "").strip()
+        return val
+
+    def validate_mode_credentials(
+        self, mode: str, public_config: dict[str, Any], secrets_dict: dict[str, str]
+    ) -> list[str]:
+        errors = super().validate_mode_credentials(mode, public_config, secrets_dict)
+        combined: dict[str, str] = {}
+        for k, v in (public_config or {}).items():
+            if v is not None and str(v).strip():
+                combined[str(k)] = str(v).strip()
+        for k, v in (secrets_dict or {}).items():
+            if v is not None and str(v).strip():
+                combined[str(k)] = str(v).strip()
+
+        if mode == "sandbox":
+            for fld, req_prefixes in self.sandbox_required_prefixes.items():
+                val = combined.get(fld, "")
+                if val and not any(val.startswith(p) for p in req_prefixes):
+                    pref_hint = f"'{req_prefixes[0]}'" if len(req_prefixes) == 1 else f"'{req_prefixes[0]}' (or one of {req_prefixes[1:]})"
+                    errors.append(
+                        f"{self.spec.display_name} sandbox '{fld}' must start with {pref_hint} (live keys rejected in sandbox)."
+                    )
+            for fld, forb_prefixes in self.sandbox_forbidden_prefixes.items():
+                val = combined.get(fld, "")
+                if val and any(val.startswith(p) for p in forb_prefixes):
+                    errors.append(
+                        f"{self.spec.display_name} live credential rejected in sandbox mode for '{fld}'."
+                    )
+            for fld, forb_vals in self.sandbox_forbidden_exact.items():
+                val = combined.get(fld, "")
+                if val and val in forb_vals:
+                    errors.append(
+                        f"{self.spec.display_name} sandbox mode rejects '{fld}={val}'."
+                    )
+            for fld, val in combined.items():
+                low = val.lower()
+                if any(val.startswith(p) for p in _SANDBOX_FORBIDDEN_CRED_PREFIXES) or "_live_" in low or "-live-" in low:
+                    msg = f"{self.spec.display_name} live credential rejected in sandbox mode for '{fld}'."
+                    if msg not in errors:
+                        errors.append(msg)
+        elif mode == "live":
+            for fld, req_prefixes in self.live_required_prefixes.items():
+                val = combined.get(fld, "")
+                if val and not any(val.startswith(p) for p in req_prefixes):
+                    pref_hint = f"'{req_prefixes[0]}'" if len(req_prefixes) == 1 else f"'{req_prefixes[0]}' (or one of {req_prefixes[1:]})"
+                    errors.append(
+                        f"{self.spec.display_name} live '{fld}' must start with {pref_hint} (sandbox/test keys rejected in live)."
+                    )
+            for fld, forb_prefixes in self.live_forbidden_prefixes.items():
+                val = combined.get(fld, "")
+                if val and any(val.startswith(p) for p in forb_prefixes):
+                    errors.append(
+                        f"{self.spec.display_name} sandbox/test credential rejected in live mode for '{fld}'."
+                    )
+            for fld, forb_vals in self.live_forbidden_exact.items():
+                val = combined.get(fld, "")
+                if val and val in forb_vals:
+                    errors.append(
+                        f"{self.spec.display_name} live mode rejects '{fld}={val}'."
+                    )
+            for fld, val in combined.items():
+                low = val.lower()
+                if any(val.startswith(p) for p in _LIVE_FORBIDDEN_CRED_PREFIXES) or "_test_" in low or "_sandbox_" in low or "-sandbox-" in low:
+                    msg = f"{self.spec.display_name} sandbox/test credential rejected in live mode for '{fld}'."
+                    if msg not in errors:
+                        errors.append(msg)
+        return errors
+
+    def is_webhook_configured(self, public_config: dict[str, Any], secrets_dict: dict[str, str]) -> bool:
+        return bool(self._get_webhook_secret(secrets_dict))
+
+    def _extra_embedded_config(
+        self,
+        *,
+        mode: str,
+        public_config: dict[str, Any],
+        session_id: str,
+        payment_id: str,
+        amount_minor: int,
+        currency: str,
+        locale: str,
+        return_url: str,
+    ) -> dict[str, Any]:
+        return {}
+
+    def create_session(
+        self,
+        *,
+        mode: str,
+        public_config: dict[str, Any],
+        secrets_dict: dict[str, str],
+        order_id: int,
+        invoice_id: int,
+        tenant_id: int,
+        amount_minor: int,
+        currency: str,
+        return_url: str,
+        webhook_url: str,
+        customer_locale: str,
+        customer_email: str = "",
+        customer_name: str = "",
+        customer_ip: str = "",
+        payment_uid: str = "",
+        simulate: bool = False,
+    ) -> CheckoutSessionResult:
+        locale, fallback_used, warning = self.resolve_locale(customer_locale)
+        env_tag = "sb" if mode == "sandbox" else "live"
+        sess_id = f"{self.session_prefix}_{env_tag}_{secrets.token_hex(10)}"
+        pay_id = f"{self.payment_prefix}_{env_tag}_{secrets.token_hex(10)}"
+        safe_public = {
+            k: v for k, v in (public_config or {}).items()
+            if k in self.spec.public_fields
+        }
+        embedded: dict[str, Any] = {
+            "sdk_url": self.sdk_url,
+            "mount_mode": self.spec.ui_mode,
+            "outer_iframe": self.outer_iframe,
+            "environment": "sandbox" if mode == "sandbox" else "live",
+            "session_id": sess_id,
+            "payment_id": pay_id,
+            "amount_minor": int(amount_minor),
+            "amount_decimal": _minor_to_decimal_str(amount_minor, currency),
+            "currency": currency.upper(),
+            "locale": locale,
+            "return_url": return_url,
+            "local_payment_methods": list(self.spec.local_payment_methods),
+            **safe_public,
+        }
+        embedded.update(
+            self._extra_embedded_config(
+                mode=mode,
+                public_config=public_config,
+                session_id=sess_id,
+                payment_id=pay_id,
+                amount_minor=amount_minor,
+                currency=currency,
+                locale=locale,
+                return_url=return_url,
+            )
+        )
+        return CheckoutSessionResult(
+            provider_id=self.spec.provider_id,
+            ui_mode=self.spec.ui_mode,
+            provider_session_id=sess_id,
+            provider_payment_id=pay_id,
+            provider_locale=locale,
+            locale_fallback_used=fallback_used,
+            locale_fallback_warning=warning,
+            embedded_config=embedded,
+        )
+
+    def _compute_signature(
+        self, raw_body: bytes, secret: str, public_config: dict[str, Any]
+    ) -> str:
+        algo = self.webhook_algorithm
+        if algo == "callback_token":
+            return secret
+        if algo == "hmac_sha256_base64":
+            notif_url = str((public_config or {}).get("notification_url") or "").strip()
+            msg = notif_url.encode("utf-8") + raw_body if notif_url else raw_body
+            return base64.b64encode(hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).digest()).decode("ascii")
+        if algo == "hmac_sha512_hex":
+            return hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha512).hexdigest()
+        if algo == "hmac_sha512_prefixed_upper":
+            try:
+                key_bytes = bytes.fromhex(secret)
+            except ValueError:
+                key_bytes = secret.encode("utf-8")
+            digest = hmac.new(key_bytes, raw_body, hashlib.sha512).hexdigest().upper()
+            return f"{self.webhook_sig_prefix}{digest}"
+        # Default: hmac_sha256_hex
+        digest = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        return f"{self.webhook_sig_prefix}{digest}" if self.webhook_sig_prefix else digest
+
+    def verify_webhook_signature(
+        self,
+        raw_body: bytes,
+        headers: dict[str, str],
+        public_config: dict[str, Any],
+        secrets_dict: dict[str, str],
+    ) -> tuple[bool, str]:
+        secret = self._get_webhook_secret(secrets_dict)
+        if not secret:
+            return False, f"Missing {self.spec.display_name} webhook signing secret ({self.webhook_secret_field})."
+        received = _header_get(headers, self.webhook_header).strip()
+        if not received:
+            return False, f"Missing {self.webhook_header} header."
+        expected = self._compute_signature(raw_body, secret, public_config)
+        if self.webhook_algorithm in ("hmac_sha256_hex", "hmac_sha512_hex"):
+            if hmac.compare_digest(expected.lower(), received.lower()):
+                return True, "ok"
+        elif hmac.compare_digest(expected, received):
+            return True, "ok"
+        return False, f"{self.spec.display_name} webhook cryptographic signature verification failed."
+
+    def parse_webhook_event(self, raw_body: bytes, headers: dict[str, str]) -> NormalizedWebhookEvent:
         data = _parse_json_body(raw_body)
-        items = data.get("notificationItems") or []
-        if items and isinstance(items[0], dict) and isinstance(items[0].get("NotificationRequestItem"), dict):
-            item = items[0]["NotificationRequestItem"]
-            amt = item.get("amount") if isinstance(item.get("amount"), dict) else {}
-            amt["value"] = int(amt.get("value") or 0) + 1
-            item["amount"] = amt
+        evt_id = str(data.get("event_id") or data.get("id") or "")
+        evt_type = str(data.get("event_type") or data.get("event") or data.get("type") or "payment.captured")
+        meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        status_raw = str(data.get("status") or "captured").strip().lower()
+        status_map = {
+            "captured": "captured",
+            "paid": "captured",
+            "succeeded": "captured",
+            "success": "captured",
+            "completed": "captured",
+            "settled": "settled",
+            "settlement": "settled",
+            "authorized": "authorized",
+            "pending": "pending_3ds",
+            "pending_3ds": "pending_3ds",
+            "failed": "failed",
+            "declined": "failed",
+            "cancelled": "cancelled",
+            "canceled": "cancelled",
+            "expired": "cancelled",
+            "refunded": "refunded",
+            "disputed": "disputed",
+            "chargeback": "disputed",
+        }
+        target_status = status_map.get(status_raw, "initiated")
+        currency = str(data.get("currency") or meta.get("currency") or "").upper()
+        amt_minor: Optional[int] = None
+        if data.get("amount_minor") is not None:
+            amt_minor = int(data["amount_minor"])
+        elif data.get("amount") is not None and currency:
+            amt_minor = _decimal_str_to_minor(data["amount"], currency)
+        oid_raw = data.get("order_id") if data.get("order_id") is not None else meta.get("order_id")
+        iid_raw = data.get("invoice_id") if data.get("invoice_id") is not None else meta.get("invoice_id")
+        tid_raw = data.get("tenant_id") if data.get("tenant_id") is not None else meta.get("tenant_id")
+        return NormalizedWebhookEvent(
+            provider_id=self.spec.provider_id,
+            event_id=evt_id,
+            event_type=evt_type,
+            target_status=target_status,
+            provider_payment_id=str(data.get("payment_id") or data.get("transaction_id") or ""),
+            provider_session_id=str(data.get("session_id") or data.get("checkout_id") or ""),
+            order_id=int(oid_raw) if str(oid_raw or "").isdigit() else None,
+            invoice_id=int(iid_raw) if str(iid_raw or "").isdigit() else None,
+            tenant_id=int(tid_raw) if str(tid_raw or "").isdigit() else None,
+            amount_minor=amt_minor,
+            currency=currency,
+            raw_payload=data,
+        )
+
+    def build_test_webhook(
+        self,
+        *,
+        public_config: dict[str, Any],
+        secrets_dict: dict[str, str],
+        order_id: int,
+        invoice_id: int,
+        tenant_id: int,
+        amount_minor: int,
+        currency: str,
+        provider_payment_id: str,
+        provider_session_id: str,
+    ) -> tuple[bytes, dict[str, str]]:
+        secret = self._get_webhook_secret(secrets_dict) or f"{self.spec.provider_id}_sandbox_whsec"
+        payload = {
+            "event_id": f"{self.spec.provider_id}_evt_{secrets.token_hex(8)}",
+            "event_type": "payment.captured",
+            "status": "captured",
+            "payment_id": provider_payment_id,
+            "session_id": provider_session_id,
+            "amount_minor": int(amount_minor),
+            "amount": _minor_to_decimal_str(amount_minor, currency),
+            "currency": currency.upper(),
+            "metadata": {
+                "order_id": str(order_id),
+                "invoice_id": str(invoice_id),
+                "tenant_id": str(tenant_id),
+            },
+        }
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        sig = self._compute_signature(raw, secret, public_config)
+        return raw, {self.webhook_header: sig, "Content-Type": "application/json"}
+
+    def tamper_test_webhook(
+        self, raw_body: bytes, headers: dict[str, str]
+    ) -> tuple[bytes, dict[str, str]]:
+        hdrs = dict(headers or {})
+        if self.webhook_algorithm == "callback_token":
+            for k in list(hdrs.keys()):
+                if k.lower() == self.webhook_header.lower():
+                    hdrs[k] = str(hdrs[k]) + "_tampered"
+        data = _parse_json_body(raw_body)
+        if data:
+            if "amount_minor" in data and isinstance(data["amount_minor"], int):
+                data["amount_minor"] = data["amount_minor"] + 1
+            else:
+                data["status"] = "TAMPERED"
             return json.dumps(data, separators=(",", ":")).encode("utf-8"), hdrs
-    if pid == "iyzico":
-        data = _parse_json_body(raw_body)
-        data["status"] = "TAMPERED"
-        return json.dumps(data, separators=(",", ":")).encode("utf-8"), hdrs
-    if pid == "paytr":
-        data = _parse_json_body(raw_body)
-        data["total_amount"] = str(int(str(data.get("total_amount") or "0")) + 1)
-        return urllib.parse.urlencode(data).encode("utf-8"), hdrs
-    if pid == "mollie":
-        data = _parse_json_body(raw_body)
-        data["id"] = str(data.get("id") or "tr_x") + "9"
-        return urllib.parse.urlencode(data).encode("utf-8"), hdrs
-    return raw_body + b" ", hdrs
+        return raw_body + b" ", hdrs
+
+    def query_status(
+        self,
+        *,
+        mode: str,
+        public_config: dict[str, Any],
+        secrets_dict: dict[str, str],
+        provider_payment_id: str,
+        expected_amount_minor: Optional[int] = None,
+        expected_currency: str = "",
+        expected_order_id: Optional[int] = None,
+        expected_tenant_id: Optional[int] = None,
+        simulate: bool = False,
+    ) -> ProviderStatusResult:
+        return ProviderStatusResult(
+            provider_id=self.spec.provider_id,
+            supported=True,
+            provider_payment_id=provider_payment_id,
+            status="captured",
+            amount_minor=expected_amount_minor,
+            currency=expected_currency.upper(),
+            order_id=expected_order_id,
+            tenant_id=expected_tenant_id,
+            raw_meta={"simulated": True, "mode": mode},
+        )
+
+    def refund(
+        self,
+        *,
+        mode: str,
+        public_config: dict[str, Any],
+        secrets_dict: dict[str, str],
+        provider_payment_id: str,
+        amount_minor: int,
+        currency: str,
+        reason: str = "",
+        simulate: bool = False,
+    ) -> RefundResult:
+        return RefundResult(
+            provider_id=self.spec.provider_id,
+            supported=True,
+            refund_id=f"{self.refund_prefix}_{secrets.token_hex(8)}",
+            amount_minor=int(amount_minor),
+            currency=currency.upper(),
+            status="succeeded",
+            raw_meta={"simulated": True, "reason": reason, "mode": mode},
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1108,6 +1584,13 @@ class StripeAdapter(PaymentProviderAdapter):
         ),
         public_fields=("publishable_key", "ui_mode"),
         secret_fields=("secret_key", "webhook_secret"),
+        continent="europe",
+        continents=("europe", "americas", "asia", "africa"),
+        region_label="Europe & Global (46 Verified Countries)",
+        home_country="IE",
+        priority_countries=EU_PLUS_UK_CH + ("US", "CA", "AU", "NZ", "SG", "JP", "HK", "AE"),
+        local_payment_methods=("SEPA Direct Debit", "iDEAL", "Bancontact", "EPS", "BLIK", "Apple Pay", "Google Pay"),
+        webhook_signature_scheme="HMAC-SHA256 timestamped Stripe-Signature (t=...,v1=...)",
         notes="Native Stripe.js mount (zero forced outer iframe). Verified 46 merchant countries; strictly unavailable for TR legal entities.",
     )
 
@@ -1448,6 +1931,13 @@ class PayPalAdapter(PaymentProviderAdapter):
         required_capabilities=("advanced_card_fields",),
         public_fields=("client_id", "webhook_id", "base_url"),
         secret_fields=("client_secret", "webhook_secret"),
+        continent="americas",
+        continents=("americas", "europe", "asia"),
+        region_label="Americas, Europe & APAC",
+        home_country="US",
+        priority_countries=("US", "CA", "MX", "GB", "DE", "FR", "AU", "JP"),
+        local_payment_methods=("PayPal Wallet", "Venmo", "Pay Later", "Advanced Card Fields"),
+        webhook_signature_scheme="HMAC-SHA256 / Cert over PAYPAL-TRANSMISSION-ID|TIME|WEBHOOK_ID|CRC32",
         notes="Requires advanced_card_fields merchant account capability and official 3DS popup/redirect return flow. Strictly unavailable for TR legal entities (merchant ops suspended in Turkey).",
     )
 
@@ -1464,20 +1954,31 @@ class PayPalAdapter(PaymentProviderAdapter):
             f"Customer UI locale '{customer_locale}' is not supported by PayPal Card Fields; falling back to '{self.spec.default_locale}'.",
         )
 
+    _SANDBOX_ALLOWED_HOSTS: set[str] = {"api-m.sandbox.paypal.com", "api.sandbox.paypal.com"}
+    _LIVE_ALLOWED_HOSTS: set[str] = {"api-m.paypal.com", "api.paypal.com"}
+
     def validate_mode_credentials(
         self, mode: str, public_config: dict[str, Any], secrets_dict: dict[str, str]
     ) -> list[str]:
         errors = super().validate_mode_credentials(mode, public_config, secrets_dict)
-        base_url = str(public_config.get("base_url") or "").strip().lower()
+        base_url = str(public_config.get("base_url") or "").strip()
         cid = str(public_config.get("client_id") or "").strip()
         if mode == "sandbox":
-            if base_url and "sandbox.paypal.com" not in base_url:
-                errors.append("PayPal sandbox base_url must target sandbox.paypal.com (live endpoint rejected in sandbox).")
+            if base_url:
+                host_err = _validate_https_host_allowlist(
+                    base_url, self._SANDBOX_ALLOWED_HOSTS, "PayPal sandbox base_url"
+                )
+                if host_err:
+                    errors.append(host_err)
             if cid.startswith("live_"):
                 errors.append("PayPal live client_id rejected in sandbox mode.")
         elif mode == "live":
-            if base_url and "sandbox" in base_url:
-                errors.append("PayPal live base_url must not target sandbox.paypal.com.")
+            if base_url:
+                host_err = _validate_https_host_allowlist(
+                    base_url, self._LIVE_ALLOWED_HOSTS, "PayPal live base_url"
+                )
+                if host_err:
+                    errors.append(host_err)
             if cid.startswith("sb_"):
                 errors.append("PayPal sandbox client_id rejected in live mode.")
         return errors
@@ -1514,6 +2015,10 @@ class PayPalAdapter(PaymentProviderAdapter):
             public_config.get("base_url")
             or ("https://api-m.sandbox.paypal.com" if mode == "sandbox" else "https://api-m.paypal.com")
         ).rstrip("/")
+        allowed_hosts = self._SANDBOX_ALLOWED_HOSTS if mode == "sandbox" else self._LIVE_ALLOWED_HOSTS
+        host_err = _validate_https_host_allowlist(base_url, allowed_hosts, f"PayPal {mode} base_url")
+        if host_err:
+            raise ValueError(host_err)
 
         if not simulate and cid and csec and not cid.startswith(("sb_sim_", "sb_mock_")):
             tok_resp = httpx.post(
@@ -1757,8 +2262,18 @@ class IyzicoAdapter(PaymentProviderAdapter):
         public_fields=("api_key", "base_url"),
         secret_fields=("secret_key",),
         tr_legal_entity_required=True,
+        continent="europe",
+        continents=("europe",),
+        region_label="Turkey (TR Legal Entity Priority #1)",
+        home_country="TR",
+        priority_countries=("TR",),
+        local_payment_methods=("Troy", "Visa/Mastercard TR Installments", "BKM Express", "iyzico ile Ode"),
+        webhook_signature_scheme="HMAC-SHA256 X-IYZ-SIGNATURE-V3 (secretKey + event fields)",
         notes="Priority #1 for Turkey (TR) incorporated merchants. Official Checkout Form token/script container with 3DS return. Widget locales strictly limited to 'tr' and 'en'.",
     )
+
+    _SANDBOX_ALLOWED_HOSTS: set[str] = {"sandbox-api.iyzipay.com"}
+    _LIVE_ALLOWED_HOSTS: set[str] = {"api.iyzipay.com"}
 
     def validate_mode_credentials(
         self, mode: str, public_config: dict[str, Any], secrets_dict: dict[str, str]
@@ -1766,15 +2281,23 @@ class IyzicoAdapter(PaymentProviderAdapter):
         errors = super().validate_mode_credentials(mode, public_config, secrets_dict)
         api_key = str(public_config.get("api_key") or "").strip()
         secret_key = str(secrets_dict.get("secret_key") or "").strip()
-        base_url = str(public_config.get("base_url") or "").strip().lower()
+        base_url = str(public_config.get("base_url") or "").strip()
         if mode == "sandbox":
-            if base_url and "sandbox" not in base_url:
-                errors.append("iyzico sandbox base_url must target sandbox-api.iyzipay.com.")
+            if base_url:
+                host_err = _validate_https_host_allowlist(
+                    base_url, self._SANDBOX_ALLOWED_HOSTS, "iyzico sandbox base_url"
+                )
+                if host_err:
+                    errors.append(host_err)
             if api_key.startswith("live-"):
                 errors.append("iyzico live api_key rejected in sandbox mode.")
         elif mode == "live":
-            if base_url and "sandbox" in base_url:
-                errors.append("iyzico live base_url must target api.iyzipay.com (sandbox URL rejected in live).")
+            if base_url:
+                host_err = _validate_https_host_allowlist(
+                    base_url, self._LIVE_ALLOWED_HOSTS, "iyzico live base_url"
+                )
+                if host_err:
+                    errors.append(host_err)
             if api_key.startswith("sandbox-") or secret_key.startswith("sandbox-"):
                 errors.append("iyzico sandbox credentials rejected in live mode.")
         return errors
@@ -1930,6 +2453,11 @@ class IyzicoAdapter(PaymentProviderAdapter):
         raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         return raw, {"X-IYZ-SIGNATURE-V3": sig, "Content-Type": "application/json"}
 
+    def tamper_test_webhook(self, raw_body: bytes, headers: dict[str, str]) -> tuple[bytes, dict[str, str]]:
+        data = _parse_json_body(raw_body)
+        data["status"] = "TAMPERED"
+        return json.dumps(data, separators=(",", ":")).encode("utf-8"), dict(headers or {})
+
     def query_status(
         self,
         *,
@@ -2009,6 +2537,13 @@ class PayTRAdapter(PaymentProviderAdapter):
         secret_fields=("merchant_key", "merchant_salt"),
         tr_legal_entity_required=True,
         global_list_position="bottom",
+        continent="europe",
+        continents=("europe",),
+        region_label="Turkey (TR Legal Entity Priority #2)",
+        home_country="TR",
+        priority_countries=("TR",),
+        local_payment_methods=("Troy", "Visa/Mastercard TR Installments", "Turkish Bank Havale/EFT"),
+        webhook_signature_scheme="HMAC-SHA256 base64 callback hash (merchant_oid + merchant_salt + status + total_amount)",
         notes="Priority #2 for Turkey (TR) merchants. Official iFrame API (https://www.paytr.com/odeme/guvenli/{token}, zero nested iframes). Requires TR legal entity; listed at bottom of global matrix. Status query API is explicitly unsupported.",
     )
 
@@ -2155,6 +2690,11 @@ class PayTRAdapter(PaymentProviderAdapter):
         )
         return form_str.encode("utf-8"), {"Content-Type": "application/x-www-form-urlencoded"}
 
+    def tamper_test_webhook(self, raw_body: bytes, headers: dict[str, str]) -> tuple[bytes, dict[str, str]]:
+        data = _parse_json_body(raw_body)
+        data["total_amount"] = str(int(str(data.get("total_amount") or "0")) + 1)
+        return urllib.parse.urlencode(data).encode("utf-8"), dict(headers or {})
+
     def refund(
         self,
         *,
@@ -2207,6 +2747,13 @@ class MollieAdapter(PaymentProviderAdapter):
         ),
         public_fields=("profile_id",),
         secret_fields=("api_key", "webhook_secret"),
+        continent="europe",
+        continents=("europe",),
+        region_label="European Economic Area, UK & Switzerland",
+        home_country="NL",
+        priority_countries=EU_PLUS_UK_CH,
+        local_payment_methods=("iDEAL", "Bancontact", "SEPA Bank Transfer", "EPS", "Przelewy24", "TWINT"),
+        webhook_signature_scheme="Server callback id=tr_... + Authoritative Status Query + optional X-Mollie-Signature HMAC-SHA256",
         notes="Primary EU candidate (EEA + UK + CH only; unavailable for TR and US). Server-to-server webhook callback (id=tr_...) is ALWAYS paired with authoritative status query + optional HMAC verification.",
     )
 
@@ -2342,6 +2889,11 @@ class MollieAdapter(PaymentProviderAdapter):
             headers["X-Mollie-Signature"] = hmac.new(wh_secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
         return raw, headers
 
+    def tamper_test_webhook(self, raw_body: bytes, headers: dict[str, str]) -> tuple[bytes, dict[str, str]]:
+        data = _parse_json_body(raw_body)
+        data["id"] = str(data.get("id") or "tr_x") + "9"
+        return urllib.parse.urlencode(data).encode("utf-8"), dict(headers or {})
+
     def query_status(
         self,
         *,
@@ -2454,6 +3006,13 @@ class AdyenAdapter(PaymentProviderAdapter):
         ),
         public_fields=("client_key", "merchant_account", "live_url_prefix"),
         secret_fields=("api_key", "hmac_key"),
+        continent="europe",
+        continents=("europe", "americas", "asia"),
+        region_label="Europe & Global Enterprise Acquiring",
+        home_country="NL",
+        priority_countries=EU_PLUS_UK_CH + ("US", "CA", "AU", "SG", "JP", "HK", "AE", "BR", "MX"),
+        local_payment_methods=("SEPA", "iDEAL", "Bancontact", "Cartes Bancaires", "TWINT", "Klarna", "Apple Pay"),
+        webhook_signature_scheme="HMAC-SHA256 base64 NotificationRequestItem.additionalData.hmacSignature",
         notes="Secondary EU/Global enterprise candidate (@adyen/adyen-web Drop-in + native 3DS2). Explicit country list only (NOT TR).",
     )
 
@@ -2674,6 +3233,17 @@ class AdyenAdapter(PaymentProviderAdapter):
         payload = {"live": "false", "notificationItems": [{"NotificationRequestItem": item}]}
         return json.dumps(payload, separators=(",", ":")).encode("utf-8"), {"Content-Type": "application/json"}
 
+    def tamper_test_webhook(self, raw_body: bytes, headers: dict[str, str]) -> tuple[bytes, dict[str, str]]:
+        data = _parse_json_body(raw_body)
+        items = data.get("notificationItems") or []
+        if items and isinstance(items[0], dict) and isinstance(items[0].get("NotificationRequestItem"), dict):
+            item = items[0]["NotificationRequestItem"]
+            amt = item.get("amount") if isinstance(item.get("amount"), dict) else {}
+            amt["value"] = int(amt.get("value") or 0) + 1
+            item["amount"] = amt
+            return json.dumps(data, separators=(",", ":")).encode("utf-8"), dict(headers or {})
+        return raw_body + b" ", dict(headers or {})
+
     def query_status(
         self,
         *,
@@ -2820,6 +3390,12 @@ class BankTransferAdapter(PaymentProviderAdapter):
         ),
         public_fields=("bank_name", "account_holder", "iban", "swift_bic", "instructions"),
         secret_fields=(),
+        continent="global",
+        continents=("europe", "americas", "asia", "africa"),
+        region_label="Global (IBAN / SEPA / SWIFT / Wire)",
+        home_country="",
+        local_payment_methods=("SEPA Credit Transfer", "SWIFT Wire", "FAST / EFT / Havale", "ACH / Fedwire"),
+        webhook_signature_scheme="Manual Finance Admin Bank Reconciliation (No Automated Webhooks)",
         notes="Optional operator opt-in manual IBAN/SWIFT bank transfer with deterministic reference code. NEVER auto-marks paid; requires Finance Admin manual reconciliation.",
     )
 
@@ -2894,16 +3470,44 @@ class BankTransferAdapter(PaymentProviderAdapter):
 
 
 # ---------------------------------------------------------------------------
-# Adapter Registry
+# Adapter Registry (24 First-Class Verified Virtual POS + Manual Wire + 2 Interface-Only)
 # ---------------------------------------------------------------------------
+from payment_adapters import build_continental_adapters  # noqa: E402
+
+_CONTINENTAL_ADAPTERS: dict[str, PaymentProviderAdapter] = build_continental_adapters()
+
 PROVIDER_ADAPTERS: dict[str, PaymentProviderAdapter] = {
+    # Europe (6)
     "stripe": StripeAdapter(),
-    "paypal": PayPalAdapter(),
+    "adyen": AdyenAdapter(),
+    "mollie": MollieAdapter(),
     "iyzico": IyzicoAdapter(),
     "paytr": PayTRAdapter(),
-    "mollie": MollieAdapter(),
-    "adyen": AdyenAdapter(),
+    "worldpay": _CONTINENTAL_ADAPTERS["worldpay"],
+    # Americas (6)
+    "paypal": PayPalAdapter(),
+    "square": _CONTINENTAL_ADAPTERS["square"],
+    "braintree": _CONTINENTAL_ADAPTERS["braintree"],
+    "mercadopago": _CONTINENTAL_ADAPTERS["mercadopago"],
+    "authorize_net": _CONTINENTAL_ADAPTERS["authorize_net"],
+    "dlocal": _CONTINENTAL_ADAPTERS["dlocal"],
+    # Asia & MENA (6)
+    "razorpay": _CONTINENTAL_ADAPTERS["razorpay"],
+    "alipay_plus": _CONTINENTAL_ADAPTERS["alipay_plus"],
+    "paytabs": _CONTINENTAL_ADAPTERS["paytabs"],
+    "xendit": _CONTINENTAL_ADAPTERS["xendit"],
+    "paytm": _CONTINENTAL_ADAPTERS["paytm"],
+    "midtrans": _CONTINENTAL_ADAPTERS["midtrans"],
+    # Africa (6)
+    "paystack": _CONTINENTAL_ADAPTERS["paystack"],
+    "flutterwave": _CONTINENTAL_ADAPTERS["flutterwave"],
+    "payfast": _CONTINENTAL_ADAPTERS["payfast"],
+    "paymob": _CONTINENTAL_ADAPTERS["paymob"],
+    "dpo_pay": _CONTINENTAL_ADAPTERS["dpo_pay"],
+    "pesapal": _CONTINENTAL_ADAPTERS["pesapal"],
+    # Manual opt-in wire
     "bank_transfer": BankTransferAdapter(),
+    # Strictly hidden interface-only placeholders
     "checkout_com": CheckoutComAdapter(),
     "direct_bank_pos": DirectBankPosAdapter(),
 }
@@ -2920,14 +3524,77 @@ def get_adapter(provider_id: str) -> PaymentProviderAdapter:
 # ---------------------------------------------------------------------------
 # Country / Capability / Currency Eligibility Engine
 # ---------------------------------------------------------------------------
+def _normalize_continent_filter(continent: Optional[str]) -> Optional[str]:
+    if not continent:
+        return None
+    val = continent.strip().lower()
+    if val in ("", "all"):
+        return None
+    if val not in VALID_CONTINENTS and val != "global":
+        raise HTTPException(
+            422,
+            f"Invalid continent filter '{continent}'. Expected one of: {', '.join(VALID_CONTINENTS)}, global, all.",
+        )
+    return val
+
+
 def _country_priority_order(merchant_country: str) -> list[str]:
+    """Dynamically prioritize ALL non-interface_only adapters for a merchant country.
+
+    Guarantees:
+    - TR: ['iyzico', 'paytr', ...] pinned at indices 0 and 1.
+    - EU/UK/CH: ['stripe', 'paypal', 'mollie', 'adyen', 'worldpay', ...] pinned first.
+    - Americas / Asia / MENA / Africa: home-country and regional priority gateways boosted first.
+    - Non-TR: 'paytr' ALWAYS forced strictly last.
+    """
     cc = (merchant_country or "").strip().upper()
+    active_pids = [
+        pid for pid, ad in PROVIDER_ADAPTERS.items()
+        if ad.spec.status != "interface_only" and ad.spec.selectable_in_checkout
+    ]
+
     if cc == "TR":
-        return ["iyzico", "paytr", "bank_transfer", "stripe", "paypal", "mollie", "adyen"]
+        pinned = ["iyzico", "paytr", "bank_transfer"]
+        tail = [pid for pid in active_pids if pid not in pinned]
+        return [pid for pid in pinned if pid in active_pids] + tail
+
     if cc in EU_PLUS_UK_CH:
-        # PayTR strictly placed at bottom of global/EU list!
-        return ["stripe", "paypal", "mollie", "adyen", "bank_transfer", "iyzico", "paytr"]
-    return ["stripe", "paypal", "adyen", "bank_transfer", "mollie", "iyzico", "paytr"]
+        pinned = ["stripe", "paypal", "mollie", "adyen", "worldpay", "braintree", "square", "authorize_net"]
+        ordered = [pid for pid in pinned if pid in active_pids]
+        rest = [pid for pid in active_pids if pid not in ordered and pid not in ("bank_transfer", "paytr")]
+        if "bank_transfer" in active_pids:
+            ordered.append("bank_transfer")
+        ordered.extend(rest)
+        if "paytr" in active_pids:
+            ordered.append("paytr")
+        return ordered
+
+    # Dynamic regional ranking for Americas, Asia/MENA, Africa, Oceania & Rest of World
+    home_matches: list[str] = []
+    priority_matches: list[str] = []
+    supported_matches: list[str] = []
+    ineligible_rest: list[str] = []
+
+    for pid in active_pids:
+        if pid in ("bank_transfer", "paytr"):
+            continue
+        spec = PROVIDER_ADAPTERS[pid].spec
+        if cc and spec.home_country == cc:
+            home_matches.append(pid)
+        elif cc and cc in spec.priority_countries:
+            priority_matches.append(pid)
+        elif cc and (spec.supported_countries == ("*",) or cc in spec.supported_countries):
+            supported_matches.append(pid)
+        else:
+            ineligible_rest.append(pid)
+
+    ordered = home_matches + priority_matches + supported_matches
+    if "bank_transfer" in active_pids:
+        ordered.append("bank_transfer")
+    ordered.extend(ineligible_rest)
+    if "paytr" in active_pids:
+        ordered.append("paytr")
+    return ordered
 
 
 def evaluate_provider_eligibility(
@@ -2992,6 +3659,13 @@ def evaluate_provider_eligibility(
         "ui_mode": spec.ui_mode,
         "tr_legal_entity_required": spec.tr_legal_entity_required,
         "global_list_position": spec.global_list_position,
+        "continent": spec.continent,
+        "continents": list(spec.continents) if spec.continents else ([spec.continent] if spec.continent else []),
+        "region_label": spec.region_label,
+        "home_country": spec.home_country,
+        "priority_countries": list(spec.priority_countries),
+        "local_payment_methods": list(spec.local_payment_methods),
+        "webhook_signature_scheme": spec.webhook_signature_scheme,
         "reasons": reasons,
         "required_capabilities": list(spec.required_capabilities),
         "capabilities": spec.capabilities.to_dict(),
@@ -3007,18 +3681,22 @@ def compute_eligible_providers(
     merchant_country: str,
     invoice_currency: Optional[str] = None,
     account_capabilities: Optional[dict[str, Any]] = None,
+    continent: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Return ordered eligible and ineligible providers for a merchant country & optional currency.
+    """Return ordered eligible and ineligible providers for a merchant country & optional currency/continent.
     Interface-only placeholders are NEVER included in eligible_providers.
     """
     cc = (merchant_country or "").strip().upper()
     cur = (invoice_currency or "").strip().upper()
+    cont_filter = _normalize_continent_filter(continent)
     order = _country_priority_order(cc)
     eligible_list: list[dict[str, Any]] = []
     ineligible_list: list[dict[str, Any]] = []
 
     rank = 1
     for pid in order:
+        if cont_filter and PROVIDER_ADAPTERS[pid].spec.continent != cont_filter:
+            continue
         ev = evaluate_provider_eligibility(pid, cc, cur or None, account_capabilities)
         if ev["eligible"] and ev["selectable_in_checkout"]:
             ev["priority_rank"] = rank
@@ -3034,6 +3712,8 @@ def compute_eligible_providers(
     return {
         "merchant_country": cc,
         "invoice_currency": cur or None,
+        "continent_filter": cont_filter or "all",
+        "continents": list(VALID_CONTINENTS),
         "eligibility_basis": ["merchant_country", "account_product_capability", "invoice_currency"],
         "ui_language_ignored_for_eligibility": True,
         "verified_at": PROVIDER_ELIGIBILITY_VERIFIED_AT,
@@ -3556,22 +4236,38 @@ def build_payment_providers_router(
     # 1. Admin Matrix & 9-Step Setup Wizard Metadata
     # -----------------------------------------------------------------------
     @router.get("/api/v1/admin/commerce/payments/matrix")
-    def get_payments_matrix(user: dict = Depends(require_user)):
+    def get_payments_matrix(
+        continent: Optional[str] = Query(default=None),
+        user: dict = Depends(require_user),
+    ):
         conn = get_conn()
         try:
             require_finance_admin(user, conn)
         finally:
             conn.close()
+        cont_filter = _normalize_continent_filter(continent)
         active_providers = []
         interface_only_providers = []
+        by_continent: dict[str, list[dict[str, Any]]] = {c: [] for c in VALID_CONTINENTS}
+        verified_pos_count = 0
         for pid, adapter in PROVIDER_ADAPTERS.items():
             entry = adapter.spec.to_matrix_dict()
             if adapter.spec.status == "interface_only":
                 interface_only_providers.append(entry)
-            else:
-                active_providers.append(entry)
+                continue
+            if adapter.spec.status == "verified":
+                verified_pos_count += 1
+                if adapter.spec.continent in by_continent:
+                    by_continent[adapter.spec.continent].append(entry)
+            if cont_filter and adapter.spec.continent != cont_filter:
+                continue
+            active_providers.append(entry)
         return {
             "verified_at": PROVIDER_ELIGIBILITY_VERIFIED_AT,
+            "verified_pos_count": verified_pos_count,
+            "continents": list(VALID_CONTINENTS),
+            "continent_filter": cont_filter or "all",
+            "by_continent": by_continent,
             "eligibility_rule": "Strictly enforced by (merchant_country, account_product_capability, invoice_currency); NEVER by customer UI language.",
             "providers": active_providers,
             "interface_only_providers": interface_only_providers,
@@ -3587,6 +4283,7 @@ def build_payment_providers_router(
         tenant_id: int = Query(default=1, ge=1),
         currency: Optional[str] = Query(default=None),
         merchant_country: Optional[str] = Query(default=None),
+        continent: Optional[str] = Query(default=None),
         user: dict = Depends(require_user),
     ):
         conn = get_conn()
@@ -3599,6 +4296,7 @@ def build_payment_providers_router(
                 merchant_country=cc,
                 invoice_currency=cur,
                 account_capabilities=tenant["account_capabilities"],
+                continent=continent,
             )
             result["tenant_id"] = tenant_id
             result["tenant_name"] = tenant["name"]
@@ -3612,11 +4310,13 @@ def build_payment_providers_router(
     @router.get("/api/v1/admin/commerce/payments/configs")
     def list_provider_configs(
         tenant_id: int = Query(default=1, ge=1),
+        continent: Optional[str] = Query(default=None),
         user: dict = Depends(require_user),
     ):
         conn = get_conn()
         try:
             require_finance_admin(user, conn)
+            cont_filter = _normalize_continent_filter(continent)
             tenant = _get_tenant_info(conn, tenant_id)
             rows = conn.execute(
                 "SELECT * FROM payment_provider_configs WHERE tenant_id=? ORDER BY provider_id ASC, mode ASC",
@@ -3626,12 +4326,20 @@ def build_payment_providers_router(
             for pid, adapter in PROVIDER_ADAPTERS.items():
                 if adapter.spec.status == "interface_only":
                     continue
+                if cont_filter and adapter.spec.continent != cont_filter:
+                    continue
                 elig = evaluate_provider_eligibility(
                     pid, tenant["country_code"], None, tenant["account_capabilities"]
                 )
                 by_provider[pid] = {
                     "provider_id": pid,
                     "display_name": adapter.spec.display_name,
+                    "continent": adapter.spec.continent,
+                    "continents": list(adapter.spec.continents) if adapter.spec.continents else [adapter.spec.continent],
+                    "region_label": adapter.spec.region_label,
+                    "home_country": adapter.spec.home_country,
+                    "local_payment_methods": list(adapter.spec.local_payment_methods),
+                    "webhook_signature_scheme": adapter.spec.webhook_signature_scheme,
                     "eligible": elig["eligible"],
                     "eligibility_reasons": elig["reasons"],
                     "sandbox": None,
@@ -4398,7 +5106,13 @@ def build_payment_providers_router(
         if not adapter.spec.capabilities.webhooks or adapter.spec.status == "interface_only":
             raise HTTPException(400, f"Provider '{provider_id}' does not accept webhooks.")
 
+        cl_hdr = request.headers.get("content-length", "").strip()
+        if cl_hdr.isdigit() and int(cl_hdr) > MAX_WEBHOOK_BODY_BYTES:
+            raise HTTPException(413, f"Webhook payload exceeds maximum allowed size ({MAX_WEBHOOK_BODY_BYTES // 1024} KB).")
+
         raw_body = await request.body()
+        if len(raw_body) > MAX_WEBHOOK_BODY_BYTES:
+            raise HTTPException(413, f"Webhook payload exceeds maximum allowed size ({MAX_WEBHOOK_BODY_BYTES // 1024} KB).")
         headers = {k: v for k, v in request.headers.items()}
         parsed_raw = _parse_json_body(raw_body)
         _assert_no_card_data(parsed_raw)

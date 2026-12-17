@@ -22,7 +22,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
-from database import get_conn, get_settings_dict
+from database import get_conn, get_settings_dict, get_setup_state
 from router_fingerprint import slugify_member_handle
 
 EU_LANG_CODES = [
@@ -45,8 +45,8 @@ def _origin(request: Request, s: dict[str, Any]) -> str:
     website = (s.get("website") or "").strip().rstrip("/")
     if website.startswith(("http://", "https://")) and "example" not in website:
         return website
-    proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip() or "https"
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc).split(",")[0].strip()
     return f"{proto}://{host}".rstrip("/")
 
 
@@ -59,8 +59,9 @@ def _load_public_snapshot() -> dict[str, Any]:
     conn = get_conn()
     try:
         s = get_settings_dict(conn)
-        has_admin = bool(conn.execute("SELECT 1 FROM users WHERE role IN ('admin','superadmin') LIMIT 1").fetchone())
-        setup_done = bool(s.get("setup_completed"))
+        setup_state = get_setup_state(conn)
+        has_admin = bool(setup_state["has_admin"])
+        setup_done = bool(setup_state["setup_completed"])
         admin_login_path = (s.get("admin_login_path") or "/admin-login").strip() or "/admin-login"
 
         # Active members summary (exact schema columns)
@@ -134,27 +135,36 @@ def _load_public_snapshot() -> dict[str, Any]:
             st_nodes = []
 
         # CMS bootstrap payload (exact match to /api/v1/public/cms/bootstrap for 0-waterfall Frame-1 paint!)
+        # Never seed CMS defaults before initial setup completes (prevents placeholder brand from baking in).
         cms_boot = None
-        try:
-            from cms_builder import _load_config, _serialize_page, build_default_design
-            cfg = _load_config(conn)
-            home_row = conn.execute(
-                "SELECT * FROM cms_pages WHERE is_homepage=1 AND is_published=1 ORDER BY id ASC LIMIT 1"
-            ).fetchone()
-            if not home_row:
-                home_row = conn.execute("SELECT * FROM cms_pages WHERE slug='home' LIMIT 1").fetchone()
-            cms_boot = {
-                "homepage": _serialize_page(home_row) if home_row else None,
-                "pages": [
-                    {"id": p["id"], "slug": p["slug"], "title": p["title"], "is_homepage": bool(p["is_homepage"])}
-                    for p in cms_pages
-                ],
-                "design": cfg.get("design") or build_default_design(),
-                "navigation": cfg.get("navigation") or {},
-                "footer": cfg.get("footer") or {},
-            }
-        except Exception:
-            cms_boot = None
+        if setup_done:
+            try:
+                from cms_builder import _load_config, _serialize_page, build_default_design
+                cfg = _load_config(conn)
+                if not cms_pages:
+                    cms_pages = [
+                        dict(r)
+                        for r in conn.execute(
+                            "SELECT id, slug, title, is_homepage, updated_at FROM cms_pages WHERE is_published=1 ORDER BY is_homepage DESC, id ASC LIMIT 100"
+                        ).fetchall()
+                    ]
+                home_row = conn.execute(
+                    "SELECT * FROM cms_pages WHERE is_homepage=1 AND is_published=1 ORDER BY id ASC LIMIT 1"
+                ).fetchone()
+                if not home_row:
+                    home_row = conn.execute("SELECT * FROM cms_pages WHERE slug='home' LIMIT 1").fetchone()
+                cms_boot = {
+                    "homepage": _serialize_page(home_row) if home_row else None,
+                    "pages": [
+                        {"id": p["id"], "slug": p["slug"], "title": p["title"], "is_homepage": bool(p["is_homepage"])}
+                        for p in cms_pages
+                    ],
+                    "design": cfg.get("design") or build_default_design(),
+                    "navigation": cfg.get("navigation") or {},
+                    "footer": cfg.get("footer") or {},
+                }
+            except Exception:
+                cms_boot = None
 
         # Aggregate port capacity & RPKI stats
         total_cap_gbps = round(sum(int(m.get("port_speed_mbps") or 0) for m in members) / 1000.0, 1)
@@ -168,7 +178,7 @@ def _load_public_snapshot() -> dict[str, Any]:
             "country", "city", "peering_lan_v4", "peering_lan_v6", "vlan_id",
             "rs1_ipv4", "rs1_ipv6", "rs2_ipv4", "rs2_ipv6", "website",
             "site_title", "meta_description", "meta_keywords", "og_image_url",
-            "noc_email", "abuse_email", "logo_url", "logo_light_url", "logo_dark_url",
+            "noc_email", "noc_phone", "abuse_email", "logo_url", "logo_light_url", "logo_dark_url",
             "favicon_url", "theme_layout", "color_mode", "auth_theme", "auth_layout",
             "is_manrs_member", "manrs_url", "is_euroix_member", "euroix_url",
             "peeringdb_oauth_enabled", "peeringdb_only_register", "active_member_only_login",
@@ -187,10 +197,11 @@ def _load_public_snapshot() -> dict[str, Any]:
                 "country": s.get("country") or "",
                 "website": s.get("website") or "",
                 "noc_email": s.get("noc_email") or "",
+                "noc_phone": s.get("noc_phone") or "",
                 "abuse_email": s.get("abuse_email") or "",
                 "peering_lan_v4": s.get("peering_lan_v4") or "",
                 "peering_lan_v6": s.get("peering_lan_v6") or "",
-                "vlan_id": s.get("vlan_id") or 1,
+                "vlan_id": s.get("vlan_id") or 100,
                 "rs1_ipv4": s.get("rs1_ipv4") or "",
                 "rs1_ipv6": s.get("rs1_ipv6") or "",
                 "rs2_ipv4": s.get("rs2_ipv4") or "",
@@ -331,7 +342,7 @@ def build_ssr_spa_html(raw_html: str, request: Request, full_path: str = "") -> 
 
     og_img = (s.get("og_image_url") or "").strip() or f"{origin}/slides/slide-1.webp"
     favicon_url = (s.get("favicon_url") or "").strip() or "/brand/openix-favicon.png"
-    logo_url = (ex.get("logo_light_url") or ex.get("logo_url") or "/brand/openix-logo-light.png")
+    logo_url = (ex.get("logo_light_url") or ex.get("logo_url") or "/brand/openix-logo-light.svg")
     if logo_url.startswith("/"):
         logo_url = f"{origin}{logo_url}"
 

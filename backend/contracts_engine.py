@@ -211,6 +211,67 @@ def _resolve_logo_file(url: str) -> Optional[Path]:
     return None
 
 
+def _operator_signature_path() -> Path:
+    return DATA_DIR / "operator_signature.png"
+
+
+def _member_signature_path(user_id: int) -> Path:
+    return DATA_DIR / "contracts" / "member_signatures" / f"u{int(user_id)}.png"
+
+
+def _validate_and_save_png_signature(content: bytes, target_path: Path) -> None:
+    if not content or len(content) > 2 * 1024 * 1024:
+        raise HTTPException(400, "Signature PNG must be between 1 byte and 2 MB.")
+    if not content.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise HTTPException(400, "Uploaded file must be a valid PNG image (transparent PNG recommended).")
+    try:
+        from PIL import Image as PILImage
+
+        with PILImage.open(io.BytesIO(content)) as pil_im:
+            pil_im.verify()
+    except ImportError:
+        pass
+    except Exception:
+        raise HTTPException(400, "Invalid or corrupted PNG image file.")
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_suffix(".png.tmp")
+    tmp_path.write_bytes(content)
+    tmp_path.replace(target_path)
+
+
+def _file_mtime_utc(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    try:
+        return datetime.datetime.fromtimestamp(path.stat().st_mtime, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except Exception:
+        return ""
+
+
+def _load_signature_flowable(sig_path: Optional[Path], max_w_mm: float = 42.0, max_h_mm: float = 17.0) -> tuple[Optional[Any], float]:
+    """Load an optional self-uploaded transparent PNG signature preserving natural aspect ratio."""
+    if not sig_path or not sig_path.is_file():
+        return None, 0.0
+    try:
+        from reportlab.lib.units import mm
+        from reportlab.platypus import Image as RLImage
+
+        img = RLImage(str(sig_path), width=max_w_mm * mm, height=max_h_mm * mm, kind="proportional")
+        img.hAlign = "LEFT"
+        drawn_h = float(getattr(img, "drawHeight", 0.0) or 0.0)
+        if drawn_h <= 0.0:
+            iw = float(getattr(img, "imageWidth", 0.0) or 0.0)
+            ih = float(getattr(img, "imageHeight", 0.0) or 0.0)
+            if iw > 0 and ih > 0:
+                scale = min((max_w_mm * mm) / iw, (max_h_mm * mm) / ih)
+                drawn_h = ih * scale
+            else:
+                drawn_h = max_h_mm * mm
+        return img, drawn_h
+    except Exception:
+        return None, 0.0
+
+
 def _register_oix_fonts() -> tuple[bool, set[str]]:
     """Register full Unicode DejaVu TrueType fonts (fixes Turkish İ, ı, ğ, ş, ö, ü, ç and all European glyphs)."""
     from reportlab.pdfbase import pdfmetrics
@@ -273,6 +334,7 @@ def _generate_agreement_pdf(
     body_text: str,
     style_mode: str = "theme",
     member_logo_url: str = "",
+    member_signature_path: Optional[Path] = None,
 ) -> bytes:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
@@ -426,26 +488,69 @@ def _generate_agreement_pdf(
     story.append(Paragraph("By signing below, the authorized representatives of both parties acknowledge and accept this Interconnection Agreement and its operating rules.", st_body))
     story.append(Spacer(1, 6 * mm))
 
-    sig_rows = [
-        [Paragraph(f"<b>For {_h.escape(variables['ixp_shortname'])}</b>", st_cell_k), Paragraph("<b>For the Participant</b>", st_cell_k)],
-        [
+    op_sig_img, op_sig_h = _load_signature_flowable(_operator_signature_path(), max_w_mm=42.0, max_h_mm=17.0)
+    mem_sig_img, mem_sig_h = _load_signature_flowable(member_signature_path, max_w_mm=42.0, max_h_mm=17.0)
+    sig_row_h = max(op_sig_h, mem_sig_h)
+
+    if sig_row_h > 0.0:
+        left_sig_parts: list[Any] = []
+        if op_sig_img is not None:
+            if sig_row_h - op_sig_h > 0.5:
+                left_sig_parts.append(Spacer(1, sig_row_h - op_sig_h))
+            left_sig_parts.append(op_sig_img)
+        else:
+            left_sig_parts.append(Spacer(1, sig_row_h))
+        left_sig_parts.append(
             Paragraph(
-                f"<br/><br/>___________________________________<br/>"
+                f"___________________________________<br/>"
                 f"Name: {_h.escape(variables['ixp_signatory_name'])}<br/>"
                 f"Title: {_h.escape(variables['ixp_signatory_title'])}<br/>"
                 f"Date: {_h.escape(variables['date'])}<br/>"
                 f"Email: {_h.escape(variables['ixp_noc_email'])}",
                 st_cell_v,
-            ),
+            )
+        )
+
+        right_sig_parts: list[Any] = []
+        if mem_sig_img is not None:
+            if sig_row_h - mem_sig_h > 0.5:
+                right_sig_parts.append(Spacer(1, sig_row_h - mem_sig_h))
+            right_sig_parts.append(mem_sig_img)
+        else:
+            right_sig_parts.append(Spacer(1, sig_row_h))
+        right_sig_parts.append(
             Paragraph(
-                f"<br/><br/>___________________________________<br/>"
+                f"___________________________________<br/>"
                 f"Name: {_h.escape(variables['member_signatory_name'] or '_____________________')}<br/>"
                 f"Title: {_h.escape(variables['member_signatory_title'] or '_____________________')}<br/>"
                 f"Date: {_h.escape(variables['date'])}<br/>"
                 f"ASN: {_h.escape(variables['member_asn'])}",
                 st_cell_v,
-            ),
-        ],
+            )
+        )
+        left_sig_cell: Any = left_sig_parts
+        right_sig_cell: Any = right_sig_parts
+    else:
+        left_sig_cell = Paragraph(
+            f"<br/><br/>___________________________________<br/>"
+            f"Name: {_h.escape(variables['ixp_signatory_name'])}<br/>"
+            f"Title: {_h.escape(variables['ixp_signatory_title'])}<br/>"
+            f"Date: {_h.escape(variables['date'])}<br/>"
+            f"Email: {_h.escape(variables['ixp_noc_email'])}",
+            st_cell_v,
+        )
+        right_sig_cell = Paragraph(
+            f"<br/><br/>___________________________________<br/>"
+            f"Name: {_h.escape(variables['member_signatory_name'] or '_____________________')}<br/>"
+            f"Title: {_h.escape(variables['member_signatory_title'] or '_____________________')}<br/>"
+            f"Date: {_h.escape(variables['date'])}<br/>"
+            f"ASN: {_h.escape(variables['member_asn'])}",
+            st_cell_v,
+        )
+
+    sig_rows = [
+        [Paragraph(f"<b>For {_h.escape(variables['ixp_shortname'])}</b>", st_cell_k), Paragraph("<b>For the Participant</b>", st_cell_k)],
+        [left_sig_cell, right_sig_cell],
     ]
     t3 = Table(sig_rows, colWidths=[85 * mm, 85 * mm])
     t3.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 4)]))
@@ -762,15 +867,31 @@ def generate_loa_pdf(
         qr_payload = f"OPENIX-LOA|{loa_ref}|AS{asn}|{fac_name}|{panel_name}:{port_label}|EXP:{expiry_date_str}"
     qr_drawing = _build_qr_drawing(qr_payload, size_pt=27 * mm)
 
-    sig_block = Paragraph(
-        f"<b>Authorized on behalf of {_h.escape(ixp_legal)}</b><br/><br/><br/>"
-        f"__________________________________________<br/>"
-        f"<b>Name:</b> {_h.escape(sig_name)}<br/>"
-        f"<b>Title:</b> {_h.escape(sig_title)}<br/>"
-        f"<b>Date:</b> {_h.escape(issue_date_str)}<br/>"
-        f"<b>NOC Contact:</b> {_h.escape(noc_email)}",
-        st_cv,
-    )
+    loa_sig_img, _ = _load_signature_flowable(_operator_signature_path(), max_w_mm=40.0, max_h_mm=15.0)
+    if loa_sig_img is not None:
+        sig_block: Any = [
+            Paragraph(f"<b>Authorized on behalf of {_h.escape(ixp_legal)}</b>", st_cv),
+            Spacer(1, 1.5 * mm),
+            loa_sig_img,
+            Paragraph(
+                f"__________________________________________<br/>"
+                f"<b>Name:</b> {_h.escape(sig_name)}<br/>"
+                f"<b>Title:</b> {_h.escape(sig_title)}<br/>"
+                f"<b>Date:</b> {_h.escape(issue_date_str)}<br/>"
+                f"<b>NOC Contact:</b> {_h.escape(noc_email)}",
+                st_cv,
+            ),
+        ]
+    else:
+        sig_block = Paragraph(
+            f"<b>Authorized on behalf of {_h.escape(ixp_legal)}</b><br/><br/><br/>"
+            f"__________________________________________<br/>"
+            f"<b>Name:</b> {_h.escape(sig_name)}<br/>"
+            f"<b>Title:</b> {_h.escape(sig_title)}<br/>"
+            f"<b>Date:</b> {_h.escape(issue_date_str)}<br/>"
+            f"<b>NOC Contact:</b> {_h.escape(noc_email)}",
+            st_cv,
+        )
 
     if qr_drawing is not None:
         qr_inner = Table(
@@ -840,6 +961,10 @@ class ContractReviewIn(BaseModel):
     activate_member_port: bool = True
 
 
+class MemberESignSubmitIn(BaseModel):
+    asn: int = Field(..., ge=1)
+
+
 def build_contracts_router(require_user, require_admin) -> APIRouter:
     ensure_contracts_schema()
     r = APIRouter(prefix="/api/v1", tags=["contracts"])
@@ -872,6 +997,8 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
                     (uid,),
                 ).fetchall()
             ]
+            mem_sig_path = _member_signature_path(uid)
+            has_mem_sig = mem_sig_path.is_file()
             return {
                 "contract_required": bool(s.get("contract_required", False)),
                 "contract_title": s.get("contract_title") or "INTERCONNECTION AGREEMENT",
@@ -881,12 +1008,81 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
                 "active_asn": urow.get("active_asn"),
                 "missing_member_fields": missing_member_fields,
                 "submissions": subs,
+                "has_operator_signature": _operator_signature_path().is_file(),
+                "has_member_signature": has_mem_sig,
+                "member_signature_updated_at": _file_mtime_utc(mem_sig_path) if has_mem_sig else "",
             }
         finally:
             conn.close()
 
+    @r.get("/contracts/my-signature")
+    def member_get_own_signature(user=Depends(require_user)):
+        uid = int(user["sub"])
+        sig_path = _member_signature_path(uid)
+        if not sig_path.is_file():
+            raise HTTPException(404, "No participant signature uploaded for your account.")
+        return FileResponse(str(sig_path), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @r.post("/contracts/my-signature")
+    async def member_upload_own_signature(
+        file: UploadFile = File(...),
+        user=Depends(require_user),
+    ):
+        uid = int(user["sub"])
+        content = await file.read()
+        sig_path = _member_signature_path(uid)
+        _validate_and_save_png_signature(content, sig_path)
+        conn = get_conn()
+        try:
+            record_audit(
+                conn,
+                user.get("email", ""),
+                user.get("role", "member"),
+                "contract.member_signature.upload",
+                "user",
+                str(uid),
+                f"Uploaded participant authorized PNG signature ({len(content)} bytes)",
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return {
+            "ok": True,
+            "has_member_signature": True,
+            "size_bytes": len(content),
+            "member_signature_updated_at": _file_mtime_utc(sig_path),
+        }
+
+    @r.delete("/contracts/my-signature")
+    def member_delete_own_signature(user=Depends(require_user)):
+        uid = int(user["sub"])
+        sig_path = _member_signature_path(uid)
+        removed = False
+        if sig_path.is_file():
+            sig_path.unlink()
+            removed = True
+        conn = get_conn()
+        try:
+            record_audit(
+                conn,
+                user.get("email", ""),
+                user.get("role", "member"),
+                "contract.member_signature.delete",
+                "user",
+                str(uid),
+                "Removed participant authorized PNG signature",
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return {"ok": True, "removed": removed, "has_member_signature": False}
+
     @r.get("/contracts/preview-pdf")
-    def member_preview_contract_pdf(asn: int = Query(..., ge=1), user=Depends(require_user)):
+    def member_preview_contract_pdf(
+        asn: int = Query(..., ge=1),
+        include_member_signature: bool = Query(default=True),
+        user=Depends(require_user),
+    ):
         conn = get_conn()
         try:
             s = get_settings_dict(conn)
@@ -894,6 +1090,7 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
             urow = dict(conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone())
             mrow = conn.execute("SELECT * FROM members WHERE asn=? LIMIT 1", (int(asn),)).fetchone()
             variables = _build_contract_vars(s, urow, dict(mrow) if mrow else None, int(asn))
+            mem_sig = _member_signature_path(uid) if include_member_signature else None
             pdf_bytes = _generate_agreement_pdf(
                 s,
                 variables,
@@ -902,6 +1099,7 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
                 s.get("contract_body") or DEFAULT_AGREEMENT_BODY,
                 s.get("contract_pdf_style") or "theme",
                 member_logo_url=urow.get("company_logo_url") or "",
+                member_signature_path=mem_sig,
             )
             fname = f"{re.sub(r'[^A-Za-z0-9_-]+', '', s.get('ixp_shortname') or 'OpenIX')}-Agreement-AS{asn}.pdf"
             return StreamingResponse(
@@ -909,6 +1107,79 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
                 media_type="application/pdf",
                 headers={"Content-Disposition": f'inline; filename="{fname}"'},
             )
+        finally:
+            conn.close()
+
+    @r.post("/contracts/submit-with-signature")
+    def member_esign_and_submit_contract(body: MemberESignSubmitIn, user=Depends(require_user)):
+        """Generate & submit a countersigned Agreement PDF using the member's own uploaded PNG signature."""
+        uid = int(user["sub"])
+        mem_sig = _member_signature_path(uid)
+        if not mem_sig.is_file():
+            raise HTTPException(400, "Please upload your authorized ISP PNG signature first.")
+        asn = int(body.asn)
+        conn = get_conn()
+        try:
+            urow = dict(conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone())
+            if user.get("role") not in ("admin", "superadmin"):
+                try:
+                    verified_asns = [int(a) for a in json.loads(urow.get("peeringdb_asns") or "[]")]
+                except Exception:
+                    verified_asns = []
+                if verified_asns and asn not in verified_asns:
+                    raise HTTPException(403, f"AS{asn} is not verified on your account.")
+
+            s = get_settings_dict(conn)
+            mrow = conn.execute("SELECT * FROM members WHERE asn=? LIMIT 1", (asn,)).fetchone()
+            variables = _build_contract_vars(s, urow, dict(mrow) if mrow else None, asn)
+            pdf_bytes = _generate_agreement_pdf(
+                s,
+                variables,
+                s.get("contract_title") or "INTERCONNECTION AGREEMENT",
+                s.get("contract_subtitle") or "Operating and Participation Rules",
+                s.get("contract_body") or DEFAULT_AGREEMENT_BODY,
+                s.get("contract_pdf_style") or "theme",
+                member_logo_url=urow.get("company_logo_url") or "",
+                member_signature_path=mem_sig,
+            )
+            ts = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+            fname = f"esigned-u{uid}-as{asn}-{ts}.pdf"
+            (contracts_dir / fname).write_bytes(pdf_bytes)
+
+            cur = conn.execute(
+                """INSERT INTO contract_submissions (user_id, asn, status, signed_pdf_filename, member_snapshot_json, ixp_snapshot_json)
+                   VALUES (?, ?, 'pending', ?, ?, ?)""",
+                (
+                    uid,
+                    asn,
+                    fname,
+                    json.dumps({"email": urow["email"], "company_name": urow.get("company_name"), "legal_tax_id": urow.get("legal_tax_id"), "method": "member_png_esign"}),
+                    json.dumps({"ixp_legal_name": s.get("ixp_legal_name"), "ixp_shortname": s.get("ixp_shortname")}),
+                ),
+            )
+            record_audit(conn, user.get("email", ""), user.get("role", "member"), "contract.submit.esign", "contract", str(cur.lastrowid), f"E-signed and submitted Interconnection Agreement for AS{asn} using participant PNG signature")
+            conn.commit()
+            try:
+                emit_notification(
+                    conn,
+                    "contract",
+                    "info",
+                    f"Signed Interconnection Agreement Received (AS{asn})",
+                    (
+                        f"1. Agreement Submission:\n"
+                        f"- Submission ID: #{cur.lastrowid}\n"
+                        f"- ASN: AS{asn}\n"
+                        f"- Organization: {urow.get('company_name') or urow.get('full_name') or urow['email']}\n"
+                        f"- Signing Method: Participant Uploaded Signature PNG\n"
+                        f"- Status: PENDING REVIEW\n\n"
+                        f"Our NOC / Legal team has received your signed agreement and will review it promptly."
+                    ),
+                    {"submission_id": cur.lastrowid, "asn": asn, "target_url": "/contracts"},
+                    extra_recipients=[urow["email"]] if "@" in (urow.get("email") or "") else None,
+                )
+            except Exception:
+                pass
+            return {"ok": True, "submission_id": cur.lastrowid, "status": "pending", "filename": fname}
         finally:
             conn.close()
 
@@ -1004,6 +1275,8 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
                 k for k in ("ixp_legal_name", "ixp_tax_id", "ixp_registered_address", "ixp_signatory_name")
                 if not str(s.get(k) or "").strip()
             ]
+            sig_path = _operator_signature_path()
+            has_op_sig = sig_path.is_file()
             return {
                 "config": {
                     "contract_required": bool(s.get("contract_required", False)),
@@ -1020,9 +1293,72 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
                 },
                 "missing_ixp_fields": missing_ixp,
                 "variables": CONTRACT_VARIABLES,
+                "has_operator_signature": has_op_sig,
+                "operator_signature_url": "/api/v1/admin/contracts/operator-signature" if has_op_sig else "",
+                "operator_signature_updated_at": _file_mtime_utc(sig_path) if has_op_sig else "",
             }
         finally:
             conn.close()
+
+    @r.get("/admin/contracts/operator-signature")
+    def admin_get_operator_signature(admin=Depends(require_admin)):
+        sig_path = _operator_signature_path()
+        if not sig_path.is_file():
+            raise HTTPException(404, "No operator signature image configured on this instance.")
+        return FileResponse(str(sig_path), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @r.post("/admin/contracts/operator-signature")
+    async def admin_upload_operator_signature(
+        file: UploadFile = File(...),
+        admin=Depends(require_admin),
+    ):
+        content = await file.read()
+        sig_path = _operator_signature_path()
+        _validate_and_save_png_signature(content, sig_path)
+        conn = get_conn()
+        try:
+            record_audit(
+                conn,
+                admin.get("email", "admin"),
+                admin.get("role", "admin"),
+                "contract.operator_signature.upload",
+                "settings",
+                "operator_signature",
+                f"Uploaded exchange operator PNG signature ({len(content)} bytes)",
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return {
+            "ok": True,
+            "has_operator_signature": True,
+            "size_bytes": len(content),
+            "operator_signature_url": "/api/v1/admin/contracts/operator-signature",
+            "operator_signature_updated_at": _file_mtime_utc(sig_path),
+        }
+
+    @r.delete("/admin/contracts/operator-signature")
+    def admin_delete_operator_signature(admin=Depends(require_admin)):
+        sig_path = _operator_signature_path()
+        removed = False
+        if sig_path.is_file():
+            sig_path.unlink()
+            removed = True
+        conn = get_conn()
+        try:
+            record_audit(
+                conn,
+                admin.get("email", "admin"),
+                admin.get("role", "admin"),
+                "contract.operator_signature.delete",
+                "settings",
+                "operator_signature",
+                "Removed exchange operator PNG signature",
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return {"ok": True, "removed": removed, "has_operator_signature": False}
 
     @r.put("/admin/contracts/config")
     def admin_update_contract_config(body: ContractConfigIn, admin=Depends(require_admin)):

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="140" height="44" viewBox="0 0 140 44" role="img" aria-label="Authorize.Net">
+  <title>Authorize.Net</title>
+  <rect x="1" y="1" width="138" height="42" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1" />
+  <g transform="translate(9, 11) scale(0.92)">
+    <path d="M12.0 2.6L20.0 5.8V11.8C20.0 16.5 16.6 20.1 12.0 21.4C7.4 20.1 4.0 16.5 4.0 11.8V5.8L12.0 2.6Z" fill="#003B71" />
+    <path d="M8.4 12.2L10.9 14.7L15.9 9.5" fill="none" stroke="#F59E0B" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <text x="34" y="27.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="800" letter-spacing="-0.4">
+    <tspan fill="#003B71">Authorize</tspan><tspan fill="#F59E0B">.</tspan><tspan fill="#003B71">Net</tspan>
+  </text>
+</svg>

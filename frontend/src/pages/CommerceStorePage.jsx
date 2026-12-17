@@ -42,7 +42,12 @@ import {
 import { apiGet, apiSend, getAuthToken } from "../lib/api";
 import { useAlerts } from "../lib/alerts";
 import { useI18n } from "../lib/i18n";
-import PaymentProviderLogo, { PAYMENT_PROVIDER_META } from "../components/PaymentProviderLogos";
+import PaymentProviderLogo, {
+  CONTINENT_TABS,
+  PAYMENT_PROVIDER_META,
+  matchesContinent,
+  normalizeProviderId,
+} from "../components/PaymentProviderLogos";
 
 /* --------------------------------------------------------------------------
  * Constants & Formatting Helpers
@@ -79,8 +84,8 @@ const BILLING_CYCLE_LABELS = {
 };
 
 const CURRENCY_SYMBOLS = {
+  // Europe
   EUR: "€",
-  USD: "$",
   GBP: "£",
   TRY: "₺",
   CHF: "CHF ",
@@ -88,6 +93,56 @@ const CURRENCY_SYMBOLS = {
   SEK: "kr ",
   NOK: "kr ",
   DKK: "kr ",
+  CZK: "Kč ",
+  HUF: "Ft ",
+  RON: "lei ",
+  BGN: "лв ",
+  ISK: "kr ",
+  // Americas
+  USD: "$",
+  CAD: "CA$",
+  BRL: "R$",
+  MXN: "MX$",
+  ARS: "AR$",
+  CLP: "CL$",
+  COP: "CO$",
+  PEN: "S/",
+  UYU: "$U ",
+  // Asia & MENA + Oceania
+  INR: "₹",
+  JPY: "¥",
+  CNY: "¥",
+  HKD: "HK$",
+  SGD: "S$",
+  IDR: "Rp ",
+  MYR: "RM ",
+  THB: "฿",
+  PHP: "₱",
+  KRW: "₩",
+  VND: "₫",
+  TWD: "NT$",
+  AED: "AED ",
+  SAR: "SAR ",
+  QAR: "QAR ",
+  KWD: "KWD ",
+  OMR: "OMR ",
+  BHD: "BHD ",
+  JOD: "JOD ",
+  AUD: "A$",
+  NZD: "NZ$",
+  // Africa
+  ZAR: "R ",
+  NGN: "₦",
+  KES: "KSh ",
+  GHS: "GH₵",
+  EGP: "E£",
+  UGX: "USh ",
+  TZS: "TSh ",
+  RWF: "RF ",
+  ZMW: "ZK ",
+  MAD: "MAD ",
+  XOF: "CFA ",
+  XAF: "FCFA ",
 };
 
 const EU_PLUS_UK_CH = new Set([
@@ -95,6 +150,253 @@ const EU_PLUS_UK_CH = new Set([
   "IE", "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES",
   "SE", "GB", "UK", "CH", "NO", "IS", "LI", "EU",
 ]);
+
+const CLIENT_PROVIDER_MATRIX = [
+  // Europe (6)
+  {
+    provider_id: "stripe",
+    display_name: "Stripe",
+    continent: "europe",
+    ui_mode: "stripe_embedded_checkout",
+    countries: new Set([
+      ...EU_PLUS_UK_CH, "US", "CA", "BR", "MX", "AU", "NZ", "SG", "JP", "HK", "MY", "TH", "IN", "AE", "GI", "ZA",
+    ]),
+    blocked_countries: new Set(["TR"]),
+    supported_currencies: ["EUR", "USD", "GBP", "CHF", "PLN", "SEK", "NOK", "DKK", "CZK", "HUF", "RON", "BGN", "CAD", "AUD", "NZD", "JPY", "SGD", "HKD", "MYR", "THB", "INR", "AED", "BRL", "MXN", "ZAR", "TRY"],
+    description: "Official Stripe Embedded Checkout / Payment Element",
+  },
+  {
+    provider_id: "adyen",
+    display_name: "Adyen",
+    continent: "europe",
+    ui_mode: "adyen_web_dropin",
+    countries: new Set([
+      ...EU_PLUS_UK_CH, "US", "CA", "AU", "NZ", "SG", "JP", "HK", "AE", "BR", "MX", "MY", "IN",
+    ]),
+    blocked_countries: new Set(["TR"]),
+    supported_currencies: ["EUR", "USD", "GBP", "CHF", "PLN", "SEK", "NOK", "DKK", "CZK", "HUF", "RON", "BGN", "CAD", "AUD", "NZD", "JPY", "SGD", "HKD", "MYR", "AED", "BRL", "MXN", "INR", "TRY"],
+    description: "Official Adyen Web Drop-in (Native 3DS2)",
+  },
+  {
+    provider_id: "mollie",
+    display_name: "Mollie",
+    continent: "europe",
+    ui_mode: "mollie_components",
+    countries: EU_PLUS_UK_CH,
+    supported_currencies: ["EUR", "GBP", "USD", "CHF", "PLN", "SEK", "NOK", "DKK", "CZK", "HUF", "RON", "BGN", "ISK"],
+    description: "Official Mollie Components (EU SEPA, iDEAL & Cards)",
+  },
+  {
+    provider_id: "iyzico",
+    display_name: "iyzico",
+    continent: "europe",
+    ui_mode: "iyzico_checkout_form_iframe",
+    countries: new Set(["TR"]),
+    supported_currencies: ["TRY", "EUR", "USD", "GBP", "CHF", "NOK"],
+    description: "Official iyzico Embedded Checkout Form (3D-Secure)",
+  },
+  {
+    provider_id: "paytr",
+    display_name: "PayTR",
+    continent: "europe",
+    ui_mode: "paytr_iframe_api",
+    countries: new Set(["TR"]),
+    supported_currencies: ["TRY", "EUR", "USD", "GBP"],
+    description: "Official PayTR Direct iFrame API (3D-Secure)",
+  },
+  {
+    provider_id: "worldpay",
+    display_name: "Worldpay",
+    continent: "europe",
+    ui_mode: "worldpay_access_checkout_sdk",
+    countries: new Set([
+      ...EU_PLUS_UK_CH, "US", "CA", "AU", "NZ", "SG", "HK", "JP",
+    ]),
+    blocked_countries: new Set(["TR"]),
+    supported_currencies: ["GBP", "EUR", "USD", "CHF", "CAD", "AUD", "NZD", "SGD", "HKD", "JPY", "SEK", "NOK", "DKK", "PLN"],
+    description: "Official Worldpay Access Checkout Embedded SDK (3DS2)",
+  },
+  // Americas (6)
+  {
+    provider_id: "paypal",
+    display_name: "PayPal",
+    continent: "americas",
+    ui_mode: "paypal_card_fields",
+    countries: new Set([
+      ...EU_PLUS_UK_CH, "US", "CA", "MX", "BR", "AU", "NZ", "JP", "SG", "HK",
+    ]),
+    blocked_countries: new Set(["TR"]),
+    supported_currencies: ["USD", "EUR", "GBP", "CHF", "CAD", "AUD", "NZD", "JPY", "MXN", "BRL", "SGD", "HKD", "PLN", "SEK", "NOK", "DKK", "CZK", "HUF"],
+    description: "Official PayPal JS SDK Card Fields & Wallet",
+  },
+  {
+    provider_id: "square",
+    display_name: "Square",
+    continent: "americas",
+    ui_mode: "square_web_payments_sdk",
+    countries: new Set(["US", "CA", "GB", "UK", "AU", "JP", "FR", "IE", "ES"]),
+    supported_currencies: ["USD", "CAD", "GBP", "EUR", "AUD", "JPY"],
+    description: "Official Square Web Payments Embedded SDK",
+  },
+  {
+    provider_id: "braintree",
+    display_name: "Braintree",
+    continent: "americas",
+    ui_mode: "braintree_dropin_ui",
+    countries: new Set([...EU_PLUS_UK_CH, "US", "CA", "AU", "NZ", "SG", "HK", "MY"]),
+    blocked_countries: new Set(["TR"]),
+    supported_currencies: ["USD", "EUR", "GBP", "CAD", "AUD", "NZD", "CHF", "SGD", "HKD", "MYR", "SEK", "NOK", "DKK", "PLN"],
+    description: "Official Braintree Drop-in UI (Cards, PayPal & 3DS2)",
+  },
+  {
+    provider_id: "mercadopago",
+    display_name: "Mercado Pago",
+    continent: "americas",
+    ui_mode: "mercadopago_bricks_sdk",
+    countries: new Set(["BR", "MX", "AR", "CL", "CO", "PE", "UY"]),
+    supported_currencies: ["BRL", "MXN", "ARS", "CLP", "COP", "PEN", "UYU", "USD"],
+    description: "Official Mercado Pago Checkout Bricks (PIX, OXXO & Cards)",
+  },
+  {
+    provider_id: "authorize_net",
+    display_name: "Authorize.Net",
+    continent: "americas",
+    ui_mode: "authorize_net_accept_js",
+    countries: new Set(["US", "CA", "GB", "UK", "AU", ...EU_PLUS_UK_CH]),
+    blocked_countries: new Set(["TR"]),
+    supported_currencies: ["USD", "CAD", "GBP", "EUR", "AUD"],
+    description: "Official Authorize.Net Accept.js Embedded Tokenization",
+  },
+  {
+    provider_id: "dlocal",
+    display_name: "dLocal",
+    continent: "americas",
+    ui_mode: "dlocal_smartfields_sdk",
+    countries: new Set(["BR", "MX", "AR", "CL", "CO", "PE", "UY", "EC", "IN", "ID", "MY", "TH", "PH", "NG", "ZA", "KE", "EG"]),
+    supported_currencies: ["USD", "BRL", "MXN", "ARS", "CLP", "COP", "PEN", "UYU", "INR", "IDR", "MYR", "THB", "PHP", "NGN", "ZAR", "KES", "EGP"],
+    description: "Official dLocal SmartFields (LATAM, APAC & Africa Local Methods)",
+  },
+  // Asia & MENA (6)
+  {
+    provider_id: "razorpay",
+    display_name: "Razorpay",
+    continent: "asia",
+    ui_mode: "razorpay_checkout_js",
+    countries: new Set(["IN", "MY", "SG"]),
+    supported_currencies: ["INR", "USD", "EUR", "GBP", "SGD", "MYR", "AED"],
+    description: "Official Razorpay Standard Checkout JS (UPI, RuPay & Cards)",
+  },
+  {
+    provider_id: "alipay_plus",
+    display_name: "Alipay+",
+    continent: "asia",
+    ui_mode: "alipay_plus_embedded_sdk",
+    countries: new Set(["CN", "HK", "SG", "MY", "JP", "KR", "TH", "PH", "ID", "AU", "GB", "DE", "FR", "NL", "IT", "ES", "US"]),
+    supported_currencies: ["CNY", "HKD", "SGD", "MYR", "JPY", "KRW", "THB", "PHP", "IDR", "AUD", "EUR", "GBP", "USD"],
+    description: "Official Alipay+ Unified Cross-Border Wallet & QR SDK",
+  },
+  {
+    provider_id: "paytabs",
+    display_name: "PayTabs",
+    continent: "asia",
+    ui_mode: "paytabs_managed_form_iframe",
+    countries: new Set(["AE", "SA", "EG", "JO", "OM", "KW", "BH", "QA"]),
+    supported_currencies: ["AED", "SAR", "EGP", "JOD", "OMR", "KWD", "BHD", "QAR", "USD", "EUR", "GBP"],
+    description: "Official PayTabs Managed Form & iFrame (mada, Apple Pay & Cards)",
+  },
+  {
+    provider_id: "xendit",
+    display_name: "Xendit",
+    continent: "asia",
+    ui_mode: "xendit_components_sdk",
+    countries: new Set(["ID", "PH", "MY", "TH", "VN", "SG"]),
+    supported_currencies: ["IDR", "PHP", "MYR", "THB", "VND", "SGD", "USD"],
+    description: "Official Xendit Embedded Components (QRIS, VA, E-Wallets & Cards)",
+  },
+  {
+    provider_id: "paytm",
+    display_name: "Paytm",
+    continent: "asia",
+    ui_mode: "paytm_js_checkout",
+    countries: new Set(["IN"]),
+    supported_currencies: ["INR"],
+    description: "Official Paytm JS Checkout (UPI, Paytm Wallet & NetBanking)",
+  },
+  {
+    provider_id: "midtrans",
+    display_name: "Midtrans",
+    continent: "asia",
+    ui_mode: "midtrans_snap_embed",
+    countries: new Set(["ID"]),
+    supported_currencies: ["IDR", "USD"],
+    description: "Official Midtrans Snap Embedded UI (GoPay, QRIS & Cards)",
+  },
+  // Africa (6)
+  {
+    provider_id: "paystack",
+    display_name: "Paystack",
+    continent: "africa",
+    ui_mode: "paystack_inline_js",
+    countries: new Set(["NG", "GH", "ZA", "KE", "CI"]),
+    supported_currencies: ["NGN", "GHS", "ZAR", "KES", "XOF", "USD"],
+    description: "Official Paystack Inline JS (Cards, Bank Transfer & Mobile Money)",
+  },
+  {
+    provider_id: "flutterwave",
+    display_name: "Flutterwave",
+    continent: "africa",
+    ui_mode: "flutterwave_inline_v3",
+    countries: new Set(["NG", "GH", "KE", "ZA", "UG", "TZ", "RW", "ZM", "CI", "SN", "EG", "GB", "US"]),
+    supported_currencies: ["NGN", "GHS", "KES", "ZAR", "UGX", "TZS", "RWF", "ZMW", "XOF", "EGP", "USD", "EUR", "GBP"],
+    description: "Official Flutterwave Inline v3 (Pan-African Cards & Mobile Money)",
+  },
+  {
+    provider_id: "payfast",
+    display_name: "PayFast",
+    continent: "africa",
+    ui_mode: "payfast_onsite_iframe",
+    countries: new Set(["ZA"]),
+    supported_currencies: ["ZAR"],
+    description: "Official PayFast Onsite Embedded iFrame (Instant EFT & Cards)",
+  },
+  {
+    provider_id: "paymob",
+    display_name: "Paymob",
+    continent: "africa",
+    ui_mode: "paymob_unified_iframe",
+    countries: new Set(["EG", "AE", "SA", "OM"]),
+    supported_currencies: ["EGP", "AED", "SAR", "OMR", "USD", "EUR"],
+    description: "Official Paymob Unified iFrame (Meeza, ValU, Wallets & Cards)",
+  },
+  {
+    provider_id: "dpo_pay",
+    display_name: "DPO Pay",
+    continent: "africa",
+    ui_mode: "dpo_direct_pay_iframe",
+    countries: new Set(["KE", "UG", "TZ", "RW", "ZA", "GH", "NG", "ZM", "BW", "NA", "MW", "MU", "CI"]),
+    supported_currencies: ["KES", "UGX", "TZS", "RWF", "ZAR", "GHS", "NGN", "ZMW", "USD", "EUR", "GBP"],
+    description: "Official DPO Pay Direct Embedded iFrame (M-Pesa, MoMo & Cards)",
+  },
+  {
+    provider_id: "pesapal",
+    display_name: "Pesapal",
+    continent: "africa",
+    ui_mode: "pesapal_v3_iframe",
+    countries: new Set(["KE", "UG", "TZ", "RW", "MW", "ZM"]),
+    supported_currencies: ["KES", "UGX", "TZS", "RWF", "ZMW", "USD"],
+    description: "Official Pesapal v3 Embedded iFrame (M-Pesa, Airtel Money & Cards)",
+  },
+  // Global Manual Wire (Opt-in)
+  {
+    provider_id: "bank_transfer",
+    display_name: "Bank Wire / IBAN / SEPA",
+    continent: "global",
+    ui_mode: "manual_bank_wire_instructions",
+    countries: null,
+    supported_currencies: Object.keys(CURRENCY_SYMBOLS),
+    description: "Direct IBAN / SEPA / SWIFT wire with reference code reconciliation",
+  },
+];
 
 const HIDDEN_INTERFACE_ONLY_PROVIDERS = new Set(["checkout_com", "direct_bank_pos"]);
 
@@ -274,76 +576,14 @@ function computeClientEligibleProviders(merchantCountry, invoiceCurrency) {
 
   // Strictly determined by Merchant Country & Invoice Currency — NEVER by UI language.
   // Interface-only placeholders (checkout_com, direct_bank_pos) are NEVER selectable.
-  if (cc === "TR") {
-    const trList = [
-      {
-        provider_id: "iyzico",
-        display_name: "iyzico",
-        ui_mode: "iyzico_checkout_form_iframe",
-        supported_currencies: ["TRY", "EUR", "USD", "GBP"],
-        description: "Official iyzico Embedded Checkout Form (3D-Secure)",
-      },
-      {
-        provider_id: "paytr",
-        display_name: "PayTR",
-        ui_mode: "paytr_iframe_api",
-        supported_currencies: ["TRY", "EUR", "USD", "GBP"],
-        description: "Official PayTR Direct iFrame API (3D-Secure)",
-      },
-      {
-        provider_id: "bank_transfer",
-        display_name: "Bank Wire / IBAN / SWIFT",
-        ui_mode: "manual_bank_wire_instructions",
-        supported_currencies: ["TRY", "EUR", "USD", "GBP", "CHF"],
-        description: "Direct IBAN / SWIFT wire transfer with reference code",
-      },
-    ];
-    return trList.filter((p) => !cur || p.supported_currencies.includes(cur));
-  }
-
-  const isEu = EU_PLUS_UK_CH.has(cc);
-  const globalList = [
-    {
-      provider_id: "stripe",
-      display_name: "Stripe",
-      ui_mode: "stripe_embedded_checkout",
-      supported_currencies: ["EUR", "USD", "GBP", "CHF", "PLN", "SEK", "NOK", "DKK", "TRY"],
-      description: "Official Stripe Embedded Checkout / Payment Element",
-    },
-    {
-      provider_id: "paypal",
-      display_name: "PayPal",
-      ui_mode: "paypal_card_fields",
-      supported_currencies: ["EUR", "USD", "GBP", "CHF", "PLN", "SEK", "NOK", "DKK"],
-      description: "Official PayPal JS SDK Card Fields",
-    },
-    ...(isEu
-      ? [
-          {
-            provider_id: "mollie",
-            display_name: "Mollie",
-            ui_mode: "mollie_components",
-            supported_currencies: ["EUR", "GBP", "CHF", "PLN", "SEK", "NOK", "DKK", "USD"],
-            description: "Official Mollie Components (EU SEPA, iDEAL & Cards)",
-          },
-        ]
-      : []),
-    {
-      provider_id: "adyen",
-      display_name: "Adyen",
-      ui_mode: "adyen_web_dropin",
-      supported_currencies: ["EUR", "USD", "GBP", "CHF", "PLN", "SEK", "NOK", "DKK", "TRY"],
-      description: "Official Adyen Web Drop-in (Native 3DS2)",
-    },
-    {
-      provider_id: "bank_transfer",
-      display_name: "Bank Wire / IBAN / SEPA",
-      ui_mode: "manual_bank_wire_instructions",
-      supported_currencies: ["EUR", "USD", "GBP", "CHF", "PLN", "SEK", "NOK", "DKK", "TRY"],
-      description: "Direct IBAN / SEPA / SWIFT wire with manual reconciliation",
-    },
-  ];
-  return globalList.filter((p) => !cur || p.supported_currencies.includes(cur));
+  return CLIENT_PROVIDER_MATRIX.filter((p) => {
+    if (p.blocked_countries && p.blocked_countries.has(cc)) return false;
+    if (p.countries && !p.countries.has(cc)) return false;
+    if (cur && Array.isArray(p.supported_currencies) && !p.supported_currencies.includes(cur)) {
+      return false;
+    }
+    return true;
+  }).map(({ countries, blocked_countries, ...rest }) => rest);
 }
 
 async function fetchAuthenticatedPdfBlob(url, fallbackFilename, mode = "download") {
@@ -846,6 +1086,7 @@ function EmbeddedCheckoutModal({
 }) {
   const { toast } = useAlerts();
   const [selectedProvider, setSelectedProvider] = useState("");
+  const [continentFilter, setContinentFilter] = useState("all");
   const [creatingSession, setCreatingSession] = useState(false);
   const [session, setSession] = useState(null);
   const [sessionError, setSessionError] = useState("");
@@ -860,7 +1101,7 @@ function EmbeddedCheckoutModal({
     // Strict client-side safety guard: NEVER show hidden interface-only providers, NEVER show Stripe/PayPal for TR
     const cc = String(tenant?.country_code || "").trim().toUpperCase();
     return raw.filter((p) => {
-      const pid = String(p.provider_id || "").toLowerCase();
+      const pid = normalizeProviderId(p.provider_id);
       if (!pid || HIDDEN_INTERFACE_ONLY_PROVIDERS.has(pid)) return false;
       if (p.status === "interface_only" || p.selectable_in_checkout === false) return false;
       if (cc === "TR" && (pid === "stripe" || pid === "paypal")) return false;
@@ -868,11 +1109,27 @@ function EmbeddedCheckoutModal({
     });
   }, [eligibleProviders, tenant?.country_code, tenant?.default_currency, invoice?.currency, order?.currency]);
 
+  const visibleContinentTabs = useMemo(() => {
+    if (providers.length <= 4) return [];
+    return CONTINENT_TABS.map((tab) => {
+      const id = tab.id || tab.key;
+      const label = tab.label || tab.name || id;
+      const count = id === "all" ? providers.length : providers.filter((p) => matchesContinent(p, id)).length;
+      return { id, label, count };
+    }).filter((t) => t.id === "all" || t.count > 0);
+  }, [providers]);
+
+  const filteredProviders = useMemo(() => {
+    if (continentFilter === "all" || visibleContinentTabs.length <= 1) return providers;
+    return providers.filter((p) => matchesContinent(p, continentFilter));
+  }, [providers, continentFilter, visibleContinentTabs.length]);
+
   useEffect(() => {
     if (!open) return;
     setSession(null);
     setSessionError("");
     setReturnStatus(null);
+    setContinentFilter("all");
     if (providers.length > 0) {
       setSelectedProvider(providers[0].provider_id);
     } else {
@@ -1031,44 +1288,95 @@ function EmbeddedCheckoutModal({
                 No eligible payment providers are configured for this merchant country and currency. Please contact exchange billing.
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {providers.map((p) => {
-                  const active = selectedProvider === p.provider_id;
-                  const meta = PAYMENT_PROVIDER_META[p.provider_id];
-                  return (
-                    <button
-                      key={p.provider_id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedProvider(p.provider_id);
-                        setSession(null);
-                        setSessionError("");
-                        setReturnStatus(null);
-                      }}
-                      aria-label={`Select ${p.display_name || meta?.name || p.provider_id}`}
-                      className={`flex items-center justify-between gap-3 rounded-xl border p-3 text-left transition ${
-                        active
-                          ? "border-sky-500 bg-sky-50/70 ring-1 ring-sky-500/40"
-                          : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
-                      }`}
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <PaymentProviderLogo providerId={p.provider_id} size="sm" />
-                        <div className="text-[11px] text-slate-500 truncate">
-                          {p.description || meta?.tagline || p.ui_mode}
-                        </div>
-                      </div>
-                      <span
-                        className={`h-4 w-4 rounded-full border flex items-center justify-center shrink-0 ${
-                          active ? "border-sky-600 bg-sky-600 text-white" : "border-slate-300 bg-white"
+              <>
+                {/* Compact Continent Filter Strip (shown only when >4 eligible providers; auto-hides empty continents) */}
+                {providers.length > 4 && visibleContinentTabs.length > 1 && (
+                  <div className="overflow-x-auto pb-1 -mx-1 px-1">
+                    <div className="inline-flex items-center gap-1 min-w-max rounded-xl border border-slate-200 bg-slate-50/70 p-1">
+                      {visibleContinentTabs.map((tab) => {
+                        const active = continentFilter === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => {
+                              setContinentFilter(tab.id);
+                              const nextList =
+                                tab.id === "all"
+                                  ? providers
+                                  : providers.filter((p) => matchesContinent(p, tab.id));
+                              if (
+                                !session &&
+                                nextList.length > 0 &&
+                                !nextList.some(
+                                  (p) => normalizeProviderId(p.provider_id) === normalizeProviderId(selectedProvider)
+                                )
+                              ) {
+                                setSelectedProvider(nextList[0].provider_id);
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                              active
+                                ? "bg-sky-600 text-white shadow-sm"
+                                : "text-slate-600 hover:bg-white hover:text-slate-900"
+                            }`}
+                          >
+                            {tab.id === "all" && <Globe className="h-3 w-3 shrink-0" />}
+                            <span>{tab.label}</span>
+                            <span
+                              className={`inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-mono font-bold ${
+                                active ? "bg-white/20 text-white" : "bg-slate-200/80 text-slate-700"
+                              }`}
+                            >
+                              {tab.count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {filteredProviders.map((p) => {
+                    const normId = normalizeProviderId(p.provider_id);
+                    const active = normalizeProviderId(selectedProvider) === normId;
+                    const meta = PAYMENT_PROVIDER_META?.[normId];
+                    return (
+                      <button
+                        key={p.provider_id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedProvider(p.provider_id);
+                          setSession(null);
+                          setSessionError("");
+                          setReturnStatus(null);
+                        }}
+                        aria-label={`Select ${p.display_name || meta?.name || p.provider_id}`}
+                        className={`flex items-center justify-between gap-3 rounded-xl border p-3 text-left transition ${
+                          active
+                            ? "border-sky-500 bg-sky-50/70 ring-1 ring-sky-500/40"
+                            : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
                         }`}
                       >
-                        {active && <Check className="h-2.5 w-2.5" />}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+                        <div className="min-w-0 space-y-1">
+                          <PaymentProviderLogo providerId={normId} size="sm" />
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {p.description || meta?.tagline || p.ui_mode}
+                          </div>
+                        </div>
+                        <span
+                          className={`h-4 w-4 rounded-full border flex items-center justify-center shrink-0 ${
+                            active ? "border-sky-600 bg-sky-600 text-white" : "border-slate-300 bg-white"
+                          }`}
+                        >
+                          {active && <Check className="h-2.5 w-2.5" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
             )}
 
             {selectedProvider && !session && (
@@ -1178,101 +1486,134 @@ function EmbeddedCheckoutModal({
                       </p>
                     </div>
                   </div>
-                ) : (
-                  <div className="space-y-3">
-                    {/* Official Provider Embedded Mount Surface (No raw PAN/CVV fields, No nested outer iframe) */}
-                    <div
-                      id={cfg.container_id || `openix-embedded-mount-${session.provider_id}`}
-                      data-mount-mode={mountMode}
-                      data-provider-id={session.provider_id}
-                      className="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/70 p-4 space-y-3"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <ShieldCheck className="h-4 w-4 text-emerald-600" />
-                          <span className="text-xs font-bold text-slate-900">
-                            Official Provider-Hosted Embedded Mount ({mountMode})
+                ) : (() => {
+                  const normSessionProvider = normalizeProviderId(session.provider_id);
+                  const sessionMeta = PAYMENT_PROVIDER_META?.[normSessionProvider];
+                  const providerLabel = sessionMeta?.name || session.provider_id;
+                  const embeddedTokenFields = [
+                    { key: "session_token", label: "Session Token", value: cfg.session_token },
+                    { key: "client_token", label: "Client Token", value: cfg.client_token },
+                    { key: "snap_token", label: "Snap Token", value: cfg.snap_token },
+                    { key: "preference_id", label: "Preference ID", value: cfg.preference_id },
+                    { key: "checkout_form_token", label: "Checkout Form Token", value: cfg.checkout_form_token },
+                    { key: "merchant_oid", label: "Merchant OID", value: cfg.merchant_oid },
+                    { key: "conversation_id", label: "Conversation ID", value: cfg.conversation_id },
+                    { key: "access_code", label: "Access Code", value: cfg.access_code },
+                    { key: "txn_token", label: "Transaction Token", value: cfg.txn_token },
+                    { key: "payment_key", label: "Payment Key", value: cfg.payment_key },
+                  ].filter((item) => item.value !== undefined && item.value !== null && String(item.value).trim() !== "");
+
+                  const isIframeAdapter =
+                    String(mountMode || "").toLowerCase().includes("iframe") ||
+                    Boolean(cfg.iframe_src);
+                  const canMountLiveIframe =
+                    isIframeAdapter &&
+                    session.mode === "live" &&
+                    Boolean(cfg.iframe_src) &&
+                    !cfg.is_simulated &&
+                    !String(cfg.token || "").startsWith("paytr_tok_");
+
+                  return (
+                    <div className="space-y-3">
+                      {/* Official Provider Embedded Mount Surface (No raw PAN/CVV fields, No nested outer iframe) */}
+                      <div
+                        id={cfg.container_id || `openix-embedded-mount-${normSessionProvider || session.provider_id}`}
+                        data-mount-mode={mountMode}
+                        data-provider-id={normSessionProvider || session.provider_id}
+                        className="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/70 p-4 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0" />
+                            <span className="text-xs font-bold text-slate-900">
+                              Official Provider-Hosted Embedded Mount ({mountMode})
+                            </span>
+                          </div>
+                          <span className="text-[10px] font-mono text-slate-500">
+                            outer_iframe: false · Zero PAN/CVV on OpenIX
                           </span>
                         </div>
-                        <span className="text-[10px] font-mono text-slate-500">
-                          outer_iframe: false · Zero PAN/CVV on OpenIX
-                        </span>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono">
+                          <div className="rounded-lg bg-white border border-slate-200 px-3 py-2">
+                            <span className="text-slate-400 block text-[10px]">Payment UID</span>
+                            <span className="text-slate-800 break-all">{session.payment_uid}</span>
+                          </div>
+                          <div className="rounded-lg bg-white border border-slate-200 px-3 py-2">
+                            <span className="text-slate-400 block text-[10px]">Provider Session ID</span>
+                            <span className="text-slate-800 break-all">{session.provider_session_id}</span>
+                          </div>
+                          {cfg.sdk_url && (
+                            <div className="rounded-lg bg-white border border-slate-200 px-3 py-2 sm:col-span-2">
+                              <span className="text-slate-400 block text-[10px]">Official Provider SDK</span>
+                              <span className="text-slate-700 break-all">{cfg.sdk_url}</span>
+                            </div>
+                          )}
+                          {cfg.package && (
+                            <div className="rounded-lg bg-white border border-slate-200 px-3 py-2 sm:col-span-2">
+                              <span className="text-slate-400 block text-[10px]">Official Embedded Package</span>
+                              <span className="text-slate-700">
+                                {cfg.package}
+                                {cfg.environment ? ` (${cfg.environment})` : ""} · 3DS2 Native
+                              </span>
+                            </div>
+                          )}
+                          {cfg.iframe_src && (
+                            <div className="rounded-lg bg-white border border-slate-200 px-3 py-2 sm:col-span-2">
+                              <span className="text-slate-400 block text-[10px]">
+                                Official Direct iFrame Target ({providerLabel})
+                              </span>
+                              <span className="text-slate-700 break-all">{cfg.iframe_src}</span>
+                            </div>
+                          )}
+                          {embeddedTokenFields.map((tf) => (
+                            <div key={tf.key} className="rounded-lg bg-white border border-slate-200 px-3 py-2">
+                              <span className="text-slate-400 block text-[10px]">{tf.label}</span>
+                              <span className="text-slate-700 break-all">{String(tf.value)}</span>
+                            </div>
+                          ))}
+                        </div>
+
+                        {canMountLiveIframe && (
+                          <iframe
+                            title={`${providerLabel} Official Embedded Payment iFrame`}
+                            src={cfg.iframe_src}
+                            className="logo-preview-light w-full min-h-[420px] rounded-lg border border-slate-200 bg-white"
+                            frameBorder="0"
+                            scrolling="yes"
+                          />
+                        )}
+
+                        {session.mode !== "live" && (
+                          <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                            Sandbox / Test Mode session initialized. Card input is strictly isolated to the official {providerLabel} SDK/component; OpenIX never renders or transmits raw PAN/CVV fields.
+                          </p>
+                        )}
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono">
-                        <div className="rounded-lg bg-white border border-slate-200 px-3 py-2">
-                          <span className="text-slate-400 block text-[10px]">Payment UID</span>
-                          <span className="text-slate-800 break-all">{session.payment_uid}</span>
-                        </div>
-                        <div className="rounded-lg bg-white border border-slate-200 px-3 py-2">
-                          <span className="text-slate-400 block text-[10px]">Provider Session ID</span>
-                          <span className="text-slate-800 break-all">{session.provider_session_id}</span>
-                        </div>
-                        {cfg.sdk_url && (
-                          <div className="rounded-lg bg-white border border-slate-200 px-3 py-2 sm:col-span-2">
-                            <span className="text-slate-400 block text-[10px]">Official Provider SDK</span>
-                            <span className="text-slate-700 break-all">{cfg.sdk_url}</span>
-                          </div>
-                        )}
-                        {cfg.package && (
-                          <div className="rounded-lg bg-white border border-slate-200 px-3 py-2 sm:col-span-2">
-                            <span className="text-slate-400 block text-[10px]">Official Embedded Package</span>
-                            <span className="text-slate-700">{cfg.package} ({cfg.environment}) · 3DS2 Native</span>
-                          </div>
-                        )}
-                        {mountMode === "paytr_iframe_api" && cfg.merchant_oid && (
-                          <div className="rounded-lg bg-white border border-slate-200 px-3 py-2 sm:col-span-2">
-                            <span className="text-slate-400 block text-[10px]">PayTR Merchant OID / Direct iFrame Target</span>
-                            <span className="text-slate-700 break-all">{cfg.merchant_oid} · {cfg.iframe_src}</span>
-                          </div>
-                        )}
-                        {mountMode === "iyzico_checkout_form_iframe" && cfg.conversation_id && (
-                          <div className="rounded-lg bg-white border border-slate-200 px-3 py-2 sm:col-span-2">
-                            <span className="text-slate-400 block text-[10px]">iyzico Checkout Form Token / Conversation</span>
-                            <span className="text-slate-700 break-all">{cfg.checkout_form_token} · {cfg.conversation_id}</span>
-                          </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={checkServerPaymentStatus}
+                          disabled={checkingReturn}
+                          aria-label="Verify payment status with OpenIX server"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          {checkingReturn ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                          <span>Verify Authoritative Server Status</span>
+                        </button>
+
+                        {returnStatus && (
+                          <StatusPill
+                            label={returnStatus.verified ? "Verified Paid" : `State: ${returnStatus.display_state || "pending_verification"}`}
+                            cls={returnStatus.verified ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-amber-50 text-amber-800 border-amber-200"}
+                            Icon={returnStatus.verified ? CheckCircle2 : Clock}
+                          />
                         )}
                       </div>
-
-                      {mountMode === "paytr_iframe_api" && session.mode === "live" && cfg.iframe_src && !String(cfg.token || "").startsWith("paytr_tok_") && (
-                        <iframe
-                          title="PayTR Official Direct Payment iFrame"
-                          src={cfg.iframe_src}
-                          className="logo-preview-light w-full min-h-[420px] rounded-lg border border-slate-200 bg-white"
-                          frameBorder="0"
-                          scrolling="yes"
-                        />
-                      )}
-
-                      {session.mode !== "live" && (
-                        <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                          Sandbox / Test Mode session initialized. Card input is strictly isolated to the official {session.provider_id} SDK/component; OpenIX never renders or transmits raw PAN/CVV fields.
-                        </p>
-                      )}
                     </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={checkServerPaymentStatus}
-                        disabled={checkingReturn}
-                        aria-label="Verify payment status with OpenIX server"
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                      >
-                        {checkingReturn ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                        <span>Verify Authoritative Server Status</span>
-                      </button>
-
-                      {returnStatus && (
-                        <StatusPill
-                          label={returnStatus.verified ? "Verified Paid" : `State: ${returnStatus.display_state || "pending_verification"}`}
-                          cls={returnStatus.verified ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-amber-50 text-amber-800 border-amber-200"}
-                          Icon={returnStatus.verified ? CheckCircle2 : Clock}
-                        />
-                      )}
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
             </div>
           )}

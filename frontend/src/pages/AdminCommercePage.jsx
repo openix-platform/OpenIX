@@ -6,6 +6,8 @@ import {
   Building2,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   Cpu,
@@ -16,6 +18,7 @@ import {
   ExternalLink,
   FileText,
   FlaskConical,
+  Globe,
   Key,
   Layers,
   Loader2,
@@ -43,7 +46,12 @@ import {
 import { apiGet, apiSend, getAuthToken } from "../lib/api";
 import { useAlerts } from "../lib/alerts";
 import PasswordInput from "../components/PasswordInput";
-import PaymentProviderLogo from "../components/PaymentProviderLogos";
+import PaymentProviderLogo, {
+  CONTINENT_TABS,
+  PAYMENT_PROVIDER_META,
+  matchesContinent,
+  normalizeProviderId,
+} from "../components/PaymentProviderLogos";
 
 const MASK_SENTINEL = "********";
 
@@ -138,8 +146,129 @@ const WIZARD_STEP_LABELS = [
   { step: 9, short: "Live Activation" },
 ];
 
-const COUNTRY_PRESETS = ["TR", "DE", "NL", "GB", "US", "FR", "CH", "AT", "SE", "SG", "JP", "AU", "CA", "EU"];
-const CURRENCY_PRESETS = ["EUR", "USD", "TRY", "GBP", "CHF"];
+const COUNTRY_PRESETS = [
+  // Europe
+  "DE", "NL", "GB", "FR", "TR", "CH", "AT", "BE", "ES", "IT", "IE", "PL", "SE", "NO", "DK", "FI", "PT", "CZ", "EU",
+  // Americas
+  "US", "CA", "BR", "MX", "AR", "CL", "CO", "PE", "UY",
+  // Asia & MENA + Oceania
+  "IN", "SG", "JP", "HK", "ID", "MY", "TH", "PH", "KR", "CN", "AE", "SA", "QA", "KW", "OM", "BH", "JO", "AU", "NZ",
+  // Africa
+  "NG", "ZA", "KE", "EG", "GH", "UG", "TZ", "RW", "ZM", "MA", "CI", "SN", "MU",
+];
+const CURRENCY_PRESETS = [
+  "EUR", "USD", "TRY", "GBP", "CHF", "PLN", "SEK", "NOK", "DKK",
+  "CAD", "BRL", "MXN", "ARS", "CLP", "COP",
+  "INR", "SGD", "JPY", "HKD", "CNY", "IDR", "MYR", "THB", "PHP", "KRW", "AED", "SAR", "AUD", "NZD",
+  "NGN", "ZAR", "KES", "GHS", "EGP", "UGX", "TZS",
+];
+
+const WIZARD_CURRENCY_CHIPS = [
+  "",
+  "EUR", "GBP", "TRY", "CHF",
+  "USD", "CAD", "BRL", "MXN", "ARS",
+  "INR", "SGD", "JPY", "IDR", "MYR", "AED", "SAR", "AUD",
+  "NGN", "ZAR", "KES", "GHS", "EGP",
+];
+
+const CONTINENT_PILL_STYLES = {
+  europe: { label: "Europe", cls: "border-sky-200 bg-sky-50 text-sky-700" },
+  americas: { label: "Americas", cls: "border-indigo-200 bg-indigo-50 text-indigo-700" },
+  asia: { label: "Asia & MENA", cls: "border-amber-200 bg-amber-50 text-amber-800" },
+  asia_mena: { label: "Asia & MENA", cls: "border-amber-200 bg-amber-50 text-amber-800" },
+  africa: { label: "Africa", cls: "border-emerald-200 bg-emerald-50 text-emerald-700" },
+  global: { label: "Global", cls: "border-slate-200 bg-slate-100 text-slate-700" },
+};
+
+const PROVIDER_FALLBACK_CONTINENT = {
+  stripe: "europe",
+  adyen: "europe",
+  mollie: "europe",
+  iyzico: "europe",
+  paytr: "europe",
+  worldpay: "europe",
+  paypal: "americas",
+  square: "americas",
+  braintree: "americas",
+  mercadopago: "americas",
+  authorize_net: "americas",
+  dlocal: "americas",
+  razorpay: "asia",
+  alipay_plus: "asia",
+  paytabs: "asia",
+  xendit: "asia",
+  paytm: "asia",
+  midtrans: "asia",
+  paystack: "africa",
+  flutterwave: "africa",
+  payfast: "africa",
+  paymob: "africa",
+  dpo_pay: "africa",
+  pesapal: "africa",
+  bank_transfer: "global",
+  checkout_com: "global",
+  direct_bank_pos: "global",
+};
+
+const PROVIDER_FALLBACK_METHODS = {
+  stripe: ["Cards", "SEPA", "Apple/Google Pay"],
+  adyen: ["Cards", "SEPA", "iDEAL", "3DS2"],
+  mollie: ["iDEAL", "SEPA", "Bancontact", "Klarna"],
+  iyzico: ["Troy", "Cards", "Installments", "3DS"],
+  paytr: ["3D-Secure POS", "Troy", "Installments"],
+  worldpay: ["Cards", "UK/EU Acquiring", "3DS2"],
+  paypal: ["PayPal Wallet", "Card Fields", "Venmo"],
+  square: ["Cards", "Apple Pay", "ACH", "Cash App"],
+  braintree: ["Cards", "PayPal", "Venmo", "3DS2"],
+  mercadopago: ["PIX", "OXXO", "Mercado Pago", "Cards"],
+  authorize_net: ["Cards", "eCheck/ACH", "Accept.js"],
+  dlocal: ["PIX", "PSE", "OXXO", "Boleto"],
+  razorpay: ["UPI", "RuPay", "NetBanking", "Cards"],
+  alipay_plus: ["Alipay", "AlipayHK", "GCash", "TNG"],
+  paytabs: ["mada", "Apple Pay", "STC Pay", "Cards"],
+  xendit: ["QRIS", "VA", "GCash", "OVO"],
+  paytm: ["UPI", "Paytm Wallet", "NetBanking", "Cards"],
+  midtrans: ["GoPay", "QRIS", "VA", "Cards"],
+  paystack: ["Cards", "Bank Transfer", "USSD", "MoMo"],
+  flutterwave: ["Cards", "M-Pesa", "Mobile Money", "Bank"],
+  payfast: ["Instant EFT", "Cards", "SnapScan", "Zapper"],
+  paymob: ["Meeza", "ValU", "Mobile Wallets", "Cards"],
+  dpo_pay: ["M-Pesa", "Airtel Money", "MTN MoMo", "Cards"],
+  pesapal: ["M-Pesa", "Airtel Money", "Cards", "Bank"],
+  bank_transfer: ["IBAN", "SEPA", "SWIFT Wire"],
+  checkout_com: ["Interface Only"],
+  direct_bank_pos: ["Interface Only"],
+};
+
+function getProviderContinentInfo(providerOrId) {
+  const obj = providerOrId && typeof providerOrId === "object" ? providerOrId : null;
+  const pid = normalizeProviderId(
+    typeof providerOrId === "string" ? providerOrId : obj?.provider_id || obj?.id || ""
+  );
+  const rawContinent =
+    obj?.continent ||
+    obj?.primary_continent ||
+    PAYMENT_PROVIDER_META?.[pid]?.continent ||
+    PROVIDER_FALLBACK_CONTINENT[pid] ||
+    "global";
+  const key = String(rawContinent).trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
+  return CONTINENT_PILL_STYLES[key] || CONTINENT_PILL_STYLES.global;
+}
+
+function getProviderMethodTags(providerObj) {
+  const pid = normalizeProviderId(providerObj?.provider_id || providerObj?.id || "");
+  const meta = PAYMENT_PROVIDER_META?.[pid];
+  const raw =
+    providerObj?.local_payment_methods ||
+    providerObj?.local_methods ||
+    providerObj?.payment_methods ||
+    providerObj?.supported_methods ||
+    meta?.methods ||
+    meta?.localMethods ||
+    PROVIDER_FALLBACK_METHODS[pid] ||
+    [];
+  return Array.isArray(raw) ? raw.slice(0, 4) : [];
+}
 
 function decimalToMinor(str) {
   const cleaned = String(str ?? "").trim().replace(",", ".");
@@ -335,6 +464,9 @@ export default function AdminCommercePage() {
   const [latestTestReport, setLatestTestReport] = useState(null);
   const [confirmLiveCheck, setConfirmLiveCheck] = useState(false);
   const [showMatrixTable, setShowMatrixTable] = useState(false);
+  const [providerContinentTab, setProviderContinentTab] = useState("all");
+  const [matrixContinentTab, setMatrixContinentTab] = useState("all");
+  const [showAllIneligible, setShowAllIneligible] = useState(false);
 
   // Tab 3: Orders, Quotes, Invoices & Payments
   const [workspaceData, setWorkspaceData] = useState({
@@ -585,6 +717,10 @@ export default function AdminCommercePage() {
     setLoading(true);
     loadCore().finally(() => setLoading(false));
   }, [loadCore]);
+
+  useEffect(() => {
+    setShowAllIneligible(false);
+  }, [providerContinentTab, selectedTenantId, wizardCurrencyFilter]);
 
   useEffect(() => {
     if (!selectedTenantId) return;
@@ -1885,7 +2021,7 @@ export default function AdminCommercePage() {
                     maxLength={8}
                     value={tenantForm.country_code}
                     onChange={(e) => setTenantForm((p) => ({ ...p, country_code: e.target.value.toUpperCase() }))}
-                    placeholder="TR, DE, NL, GB, US"
+                    placeholder="DE, NL, GB, TR, US, BR, IN, SG, AE, NG, ZA, KE"
                     className={`${INPUT_CLS} font-mono uppercase`}
                   />
                   <datalist id="country-iso-presets">
@@ -2228,23 +2364,28 @@ export default function AdminCommercePage() {
                 <div className="space-y-3">
                   <h3 className="text-sm font-bold text-slate-900">Step 2: Sales Regions &amp; Invoice Currencies</h3>
                   <p className="text-xs text-slate-600">
-                    Choose an invoice currency to verify which providers can settle for merchant country <strong>{activeTenant?.country_code}</strong>.
+                    Choose an invoice currency across Europe, Americas, Asia &amp; MENA, or Africa to verify which providers can settle for merchant country <strong>{activeTenant?.country_code}</strong>.
                   </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {["", "EUR", "USD", "TRY", "GBP", "CHF"].map((cur) => (
-                      <button
-                        key={cur || "ALL"}
-                        type="button"
-                        onClick={() => setWizardCurrencyFilter(cur)}
-                        className={`rounded-lg border px-3 py-1.5 text-xs font-mono font-semibold ${
-                          wizardCurrencyFilter === cur
-                            ? "border-emerald-600 bg-emerald-700 text-white"
-                            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                        }`}
-                      >
-                        {cur || "All Currencies"}
-                      </button>
-                    ))}
+                  <div className="overflow-x-auto pb-1 -mx-1 px-1">
+                    <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 min-w-max sm:min-w-0">
+                      {(wizardCurrencyFilter && !WIZARD_CURRENCY_CHIPS.includes(wizardCurrencyFilter)
+                        ? [...WIZARD_CURRENCY_CHIPS, wizardCurrencyFilter]
+                        : WIZARD_CURRENCY_CHIPS
+                      ).map((cur) => (
+                        <button
+                          key={cur || "ALL"}
+                          type="button"
+                          onClick={() => setWizardCurrencyFilter(cur)}
+                          className={`whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-mono font-semibold transition-colors ${
+                            wizardCurrencyFilter === cur
+                              ? "border-emerald-600 bg-emerald-700 text-white shadow-sm"
+                              : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                          }`}
+                        >
+                          {cur || "All Currencies"}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                   <div className="flex justify-end pt-2">
                     <button
@@ -2258,112 +2399,238 @@ export default function AdminCommercePage() {
                 </div>
               )}
 
-              {wizardStep === 3 && (
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900">
-                        Step 3: Eligible Providers for {eligibleData?.merchant_country || activeTenant?.country_code}
-                        {eligibleData?.invoice_currency ? ` (${eligibleData.invoice_currency})` : ""}
-                      </h3>
-                      <p className="text-xs text-slate-500">
-                        Verified matrix date: <strong className="font-mono">{eligibleData?.verified_at || paymentMatrix?.verified_at || "2026-12-16"}</strong>
-                      </p>
-                    </div>
-                  </div>
+              {wizardStep === 3 && (() => {
+                const allEligible = eligibleData?.eligible_providers || [];
+                const allIneligible = eligibleData?.ineligible_providers || [];
+                const filteredEligible = allEligible.filter((p) => matchesContinent(p, providerContinentTab));
+                const filteredIneligible = allIneligible.filter((p) => matchesContinent(p, providerContinentTab));
+                const visibleIneligible =
+                  showAllIneligible || filteredIneligible.length <= 6
+                    ? filteredIneligible
+                    : filteredIneligible.slice(0, 6);
 
-                  {/* Eligible Cards */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {(eligibleData?.eligible_providers || []).map((p) => {
-                      const isSel = selectedProvider === p.provider_id;
-                      const cfg = providerConfigs.find((c) => c.provider_id === p.provider_id);
-                      return (
-                        <button
-                          key={p.provider_id}
-                          type="button"
-                          onClick={() => setSelectedProvider(p.provider_id)}
-                          className={`flex flex-col items-start rounded-xl border p-4 text-left transition-all ${
-                            isSel
-                              ? "border-emerald-600 bg-white ring-2 ring-emerald-500/30 shadow-sm"
-                              : "border-slate-200 bg-white hover:border-slate-300"
-                          }`}
-                        >
-                          <div className="flex w-full items-center justify-between gap-2">
-                            <PaymentProviderLogo providerId={p.provider_id} size="md" />
-                            <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
-                              Priority #{p.priority_rank}
+                return (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Step 3: Eligible Providers for {eligibleData?.merchant_country || activeTenant?.country_code}
+                          {eligibleData?.invoice_currency ? ` (${eligibleData.invoice_currency})` : ""}
+                        </h3>
+                        <p className="text-xs text-slate-500">
+                          Verified matrix date: <strong className="font-mono">{eligibleData?.verified_at || paymentMatrix?.verified_at || "2026-12-16"}</strong> · {allEligible.length} eligible / {allIneligible.length} ineligible
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* 4-Continent Filter Tab Strip */}
+                    <div className="overflow-x-auto pb-1 -mx-1 px-1">
+                      <div className="inline-flex items-center gap-1 min-w-max rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+                        {CONTINENT_TABS.map((tab) => {
+                          const tabId = tab.id || tab.key;
+                          const tabLabel = tab.label || tab.name || tabId;
+                          const count = allEligible.filter((p) => matchesContinent(p, tabId)).length;
+                          const active = providerContinentTab === tabId;
+                          return (
+                            <button
+                              key={tabId}
+                              type="button"
+                              onClick={() => setProviderContinentTab(tabId)}
+                              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                                active
+                                  ? "bg-emerald-700 text-white shadow-sm"
+                                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                              }`}
+                            >
+                              {tabId === "all" && <Globe className="h-3.5 w-3.5 shrink-0" />}
+                              <span>{tabLabel}</span>
+                              <span
+                                className={`inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-mono font-bold ${
+                                  active
+                                    ? "bg-white/20 text-white"
+                                    : count > 0
+                                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                      : "bg-slate-100 text-slate-500"
+                                }`}
+                              >
+                                {count}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Eligible Cards */}
+                    {filteredEligible.length === 0 ? (
+                      <div className="rounded-xl border border-slate-200 bg-white p-5 text-center space-y-2">
+                        <p className="text-xs font-medium text-slate-600">
+                          No eligible providers matched this continent filter for{" "}
+                          <strong className="font-mono">{eligibleData?.merchant_country || activeTenant?.country_code}</strong>
+                          {eligibleData?.invoice_currency ? ` / ${eligibleData.invoice_currency}` : ""}.
+                        </p>
+                        {providerContinentTab !== "all" && allEligible.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setProviderContinentTab("all")}
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                          >
+                            View all {allEligible.length} eligible providers
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                        {filteredEligible.map((p) => {
+                          const normId = normalizeProviderId(p.provider_id);
+                          const isSel = normalizeProviderId(selectedProvider) === normId;
+                          const cfg = providerConfigs.find((c) => normalizeProviderId(c.provider_id) === normId);
+                          const contInfo = getProviderContinentInfo(p);
+                          const methodTags = getProviderMethodTags(p);
+                          return (
+                            <button
+                              key={p.provider_id}
+                              type="button"
+                              onClick={() => setSelectedProvider(p.provider_id)}
+                              className={`flex flex-col items-start rounded-xl border p-4 text-left transition-all ${
+                                isSel
+                                  ? "border-emerald-600 bg-white ring-2 ring-emerald-500/30 shadow-sm"
+                                  : "border-slate-200 bg-white hover:border-slate-300"
+                              }`}
+                            >
+                              <div className="flex w-full items-center justify-between gap-2">
+                                <PaymentProviderLogo providerId={p.provider_id} size="md" />
+                                <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 shrink-0">
+                                  Priority #{p.priority_rank}
+                                </span>
+                              </div>
+                              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${contInfo.cls}`}>
+                                  {contInfo.label}
+                                </span>
+                                <span className="text-[11px] text-slate-600 truncate">
+                                  UI: <span className="font-mono font-semibold text-slate-800">{p.ui_mode || "embedded"}</span>
+                                </span>
+                              </div>
+                              {methodTags.length > 0 && (
+                                <div className="mt-2 flex flex-wrap gap-1">
+                                  {methodTags.map((m) => (
+                                    <span
+                                      key={m}
+                                      className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-700"
+                                    >
+                                      {m}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              <div className="mt-2.5 flex flex-wrap gap-1">
+                                {cfg?.sandbox?.tested && (
+                                  <span className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700">
+                                    Sandbox Tested
+                                  </span>
+                                )}
+                                {cfg?.live?.live_ready && (
+                                  <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                    Live Ready
+                                  </span>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Ineligible Providers Explanation (compact & collapsible when >6) */}
+                    {filteredIneligible.length > 0 && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
+                            <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0" />
+                            <span>
+                              Blocked / Ineligible Providers for {eligibleData?.merchant_country}
+                            </span>
+                            <span className="rounded-full border border-amber-300 bg-white px-2 py-0.5 text-[10px] font-mono font-bold text-amber-800">
+                              {filteredIneligible.length}
                             </span>
                           </div>
-                          <div className="mt-2.5 text-[11px] text-slate-600 line-clamp-2">
-                            UI Mode: <span className="font-mono font-semibold text-slate-800">{p.ui_mode || "embedded"}</span>
-                          </div>
-                          <div className="mt-2 flex flex-wrap gap-1">
-                            {cfg?.sandbox?.tested && (
-                              <span className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700">
-                                Sandbox Tested
-                              </span>
-                            )}
-                            {cfg?.live?.live_ready && (
-                              <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
-                                Live Ready
-                              </span>
-                            )}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                          {filteredIneligible.length > 6 && (
+                            <button
+                              type="button"
+                              onClick={() => setShowAllIneligible((v) => !v)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                            >
+                              {showAllIneligible ? (
+                                <>
+                                  <ChevronUp className="h-3.5 w-3.5" /> Show fewer
+                                </>
+                              ) : (
+                                <>
+                                  <ChevronDown className="h-3.5 w-3.5" /> Show all {filteredIneligible.length}
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
+                        <div
+                          className={`grid grid-cols-1 md:grid-cols-2 gap-2 ${
+                            showAllIneligible && filteredIneligible.length > 6
+                              ? "max-h-[340px] overflow-y-auto pr-1"
+                              : ""
+                          }`}
+                        >
+                          {visibleIneligible.map((p) => {
+                            const contInfo = getProviderContinentInfo(p);
+                            return (
+                              <div key={p.provider_id} className="flex items-start gap-2.5 rounded-lg border border-amber-200/80 bg-white p-2.5 text-xs">
+                                <div className="flex flex-col items-start gap-1 shrink-0">
+                                  <PaymentProviderLogo providerId={p.provider_id} size="sm" />
+                                  <span className={`rounded border px-1.5 py-0.5 text-[9px] font-semibold ${contInfo.cls}`}>
+                                    {contInfo.label}
+                                  </span>
+                                </div>
+                                <div className="min-w-0 text-[11px] text-slate-600 leading-snug">
+                                  {(p.reasons || []).join(" · ") || "Not eligible for this merchant country/currency."}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
-                  {/* Ineligible Providers Explanation */}
-                  {(eligibleData?.ineligible_providers || []).length > 0 && (
-                    <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-2">
-                      <div className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
-                        <ShieldAlert className="h-4 w-4 text-amber-700" />
-                        Blocked / Ineligible Providers for {eligibleData?.merchant_country}
+                    {/* Interface-only Hidden Providers */}
+                    {(eligibleData?.hidden_interface_only_providers || []).length > 0 && (
+                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2">
+                        <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                          <Lock className="h-3.5 w-3.5 text-slate-500" />
+                          Interface-Only Adapters (Hidden from Checkout)
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          <strong>Checkout.com</strong> and <strong>Direct Bank POS</strong> are registered strictly as interface-only placeholders (<span className="font-mono">embedded_verified=False</span>, <span className="font-mono">sandbox_verified=False</span>) and cannot be selected in checkout.
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {eligibleData.hidden_interface_only_providers.map((pid) => (
+                            <PaymentProviderLogo key={pid} providerId={pid} size="sm" />
+                          ))}
+                        </div>
                       </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                        {eligibleData.ineligible_providers.map((p) => (
-                          <div key={p.provider_id} className="flex items-start gap-2.5 rounded-lg border border-amber-200/80 bg-white p-2.5 text-xs">
-                            <PaymentProviderLogo providerId={p.provider_id} size="sm" />
-                            <div className="min-w-0 text-[11px] text-slate-600">
-                              {(p.reasons || []).join(" · ") || "Not eligible for this merchant country/currency."}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+                    )}
+
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={!selectedProvider}
+                        onClick={() => setWizardStep(4)}
+                        className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                      >
+                        Configure {selectedProvider || "Provider"} (Step 4)
+                      </button>
                     </div>
-                  )}
-
-                  {/* Interface-only Hidden Providers */}
-                  {(eligibleData?.hidden_interface_only_providers || []).length > 0 && (
-                    <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2">
-                      <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                        <Lock className="h-3.5 w-3.5 text-slate-500" />
-                        Interface-Only Adapters (Hidden from Checkout)
-                      </div>
-                      <p className="text-[11px] text-slate-500">
-                        <strong>Checkout.com</strong> and <strong>Direct Bank POS</strong> are registered strictly as interface-only placeholders (<span className="font-mono">embedded_verified=False</span>, <span className="font-mono">sandbox_verified=False</span>) and cannot be selected in checkout.
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        {eligibleData.hidden_interface_only_providers.map((pid) => (
-                          <PaymentProviderLogo key={pid} providerId={pid} size="sm" />
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      disabled={!selectedProvider}
-                      onClick={() => setWizardStep(4)}
-                      className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-                    >
-                      Configure {selectedProvider || "Provider"} (Step 4)
-                    </button>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {wizardStep === 4 && (
                 <div className="space-y-4">
@@ -2728,54 +2995,111 @@ export default function AdminCommercePage() {
               </div>
               <span className="text-xs font-semibold text-emerald-700">{showMatrixTable ? "Hide" : "Expand"}</span>
             </button>
-            {showMatrixTable && paymentMatrix && (
-              <div className="border-t border-slate-200 overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-[11px] font-semibold uppercase text-slate-500 border-b border-slate-200">
-                    <tr>
-                      <th className="px-4 py-2.5">Provider</th>
-                      <th className="px-4 py-2.5">Status</th>
-                      <th className="px-4 py-2.5">Countries</th>
-                      <th className="px-4 py-2.5">Currencies</th>
-                      <th className="px-4 py-2.5">Embedded</th>
-                      <th className="px-4 py-2.5">3DS / Refund / Query</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {[...(paymentMatrix.providers || []), ...(paymentMatrix.interface_only_providers || [])].map((row) => (
-                      <tr key={row.provider_id} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-2.5">
-                          <PaymentProviderLogo providerId={row.provider_id} size="sm" />
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <span className={`rounded border px-2 py-0.5 text-[10px] font-bold uppercase ${row.status === "interface_only" ? "border-slate-300 bg-slate-100 text-slate-600" : "border-emerald-200 bg-emerald-50 text-emerald-700"}`}>
-                            {row.status}
-                          </span>
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-[11px] text-slate-700 max-w-[220px] truncate" title={(row.supported_countries || []).join(", ")}>
-                          {row.supported_countries_count === "global"
-                            ? "Global (*)"
-                            : `${row.supported_countries_count} (${(row.supported_countries || []).slice(0, 6).join(", ")}${(row.supported_countries || []).length > 6 ? "..." : ""})`}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-[11px] text-slate-700">
-                          {(row.supported_currencies || []).join(", ")}
-                        </td>
-                        <td className="px-4 py-2.5 text-[11px]">
-                          {row.embedded_verified ? (
-                            <span className="font-semibold text-emerald-700">Verified ({row.ui_mode})</span>
-                          ) : (
-                            <span className="text-slate-500">Unverified</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 text-[11px] font-mono text-slate-700">
-                          3DS:{row.capabilities?.three_ds ? "Y" : "N"} · Ref:{row.capabilities?.refund ? "Y" : "N"} · Qry:{row.capabilities?.status_query ? "Y" : "N"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+            {showMatrixTable && paymentMatrix && (() => {
+              const allMatrixRows = [
+                ...(paymentMatrix.providers || []),
+                ...(paymentMatrix.interface_only_providers || []),
+              ];
+              const filteredMatrixRows = allMatrixRows.filter((row) =>
+                matchesContinent(row, matrixContinentTab)
+              );
+
+              return (
+                <div className="border-t border-slate-200">
+                  {/* 4-Continent Filter Tab Strip for Matrix Table */}
+                  <div className="px-4 py-3 bg-slate-50/70 border-b border-slate-200 overflow-x-auto">
+                    <div className="inline-flex items-center gap-1 min-w-max rounded-xl border border-slate-200 bg-white p-1">
+                      {CONTINENT_TABS.map((tab) => {
+                        const tabId = tab.id || tab.key;
+                        const tabLabel = tab.label || tab.name || tabId;
+                        const count = allMatrixRows.filter((row) => matchesContinent(row, tabId)).length;
+                        const active = matrixContinentTab === tabId;
+                        return (
+                          <button
+                            key={tabId}
+                            type="button"
+                            onClick={() => setMatrixContinentTab(tabId)}
+                            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                              active
+                                ? "bg-emerald-700 text-white shadow-sm"
+                                : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                            }`}
+                          >
+                            {tabId === "all" && <Globe className="h-3.5 w-3.5 shrink-0" />}
+                            <span>{tabLabel}</span>
+                            <span
+                              className={`inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-mono font-bold ${
+                                active
+                                  ? "bg-white/20 text-white"
+                                  : "bg-slate-100 text-slate-600"
+                              }`}
+                            >
+                              {count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[820px] text-left text-xs">
+                      <thead className="bg-slate-50 text-[11px] font-semibold uppercase text-slate-500 border-b border-slate-200">
+                        <tr>
+                          <th className="px-4 py-2.5">Provider</th>
+                          <th className="px-4 py-2.5">Continent</th>
+                          <th className="px-4 py-2.5">Status</th>
+                          <th className="px-4 py-2.5">Countries</th>
+                          <th className="px-4 py-2.5">Currencies</th>
+                          <th className="px-4 py-2.5">Embedded</th>
+                          <th className="px-4 py-2.5">3DS / Refund / Query</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredMatrixRows.map((row) => {
+                          const contInfo = getProviderContinentInfo(row);
+                          return (
+                            <tr key={row.provider_id} className="hover:bg-slate-50/70">
+                              <td className="px-4 py-2.5 whitespace-nowrap">
+                                <PaymentProviderLogo providerId={row.provider_id} size="sm" />
+                              </td>
+                              <td className="px-4 py-2.5 whitespace-nowrap">
+                                <span className={`inline-flex rounded border px-2 py-0.5 text-[10px] font-semibold ${contInfo.cls}`}>
+                                  {contInfo.label}
+                                </span>
+                              </td>
+                              <td className="px-4 py-2.5 whitespace-nowrap">
+                                <span className={`rounded border px-2 py-0.5 text-[10px] font-bold uppercase ${row.status === "interface_only" ? "border-slate-300 bg-slate-100 text-slate-600" : "border-emerald-200 bg-emerald-50 text-emerald-700"}`}>
+                                  {row.status}
+                                </span>
+                              </td>
+                              <td className="px-4 py-2.5 font-mono text-[11px] text-slate-700 max-w-[200px] truncate" title={(row.supported_countries || []).join(", ")}>
+                                {row.supported_countries_count === "global"
+                                  ? "Global (*)"
+                                  : `${row.supported_countries_count} (${(row.supported_countries || []).slice(0, 6).join(", ")}${(row.supported_countries || []).length > 6 ? "..." : ""})`}
+                              </td>
+                              <td className="px-4 py-2.5 font-mono text-[11px] text-slate-700 max-w-[180px] truncate" title={(row.supported_currencies || []).join(", ")}>
+                                {(row.supported_currencies || []).join(", ")}
+                              </td>
+                              <td className="px-4 py-2.5 text-[11px] whitespace-nowrap">
+                                {row.embedded_verified ? (
+                                  <span className="font-semibold text-emerald-700">Verified ({row.ui_mode})</span>
+                                ) : (
+                                  <span className="text-slate-500">Unverified</span>
+                                )}
+                              </td>
+                              <td className="px-4 py-2.5 text-[11px] font-mono text-slate-700 whitespace-nowrap">
+                                3DS:{row.capabilities?.three_ds ? "Y" : "N"} · Ref:{row.capabilities?.refund ? "Y" : "N"} · Qry:{row.capabilities?.status_query ? "Y" : "N"}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

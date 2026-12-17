@@ -247,6 +247,15 @@ def init_db() -> None:
             created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS email_2fa_codes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            code_hash TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            used INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
         CREATE TABLE IF NOT EXISTS audit_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             actor_email TEXT NOT NULL,
@@ -278,6 +287,11 @@ def init_db() -> None:
         ("notify_prefs_json", "ALTER TABLE users ADD COLUMN notify_prefs_json TEXT NOT NULL DEFAULT '{\"email\":true,\"tickets\":true,\"announcements\":true,\"sound\":true}'"),
         ("permissions_json", "ALTER TABLE users ADD COLUMN permissions_json TEXT NOT NULL DEFAULT '{}'"),
         ("username", "ALTER TABLE users ADD COLUMN username TEXT DEFAULT ''"),
+        ("email_2fa_enabled", "ALTER TABLE users ADD COLUMN email_2fa_enabled INTEGER NOT NULL DEFAULT 0"),
+        ("profile_website", "ALTER TABLE users ADD COLUMN profile_website TEXT NOT NULL DEFAULT ''"),
+        ("as_set", "ALTER TABLE users ADD COLUMN as_set TEXT NOT NULL DEFAULT ''"),
+        ("public_profile_enabled", "ALTER TABLE users ADD COLUMN public_profile_enabled INTEGER NOT NULL DEFAULT 0"),
+        ("public_slug", "ALTER TABLE users ADD COLUMN public_slug TEXT NOT NULL DEFAULT ''"),
     ]
     for col, sql in migrations:
         if col not in existing_user_cols:
@@ -411,3 +425,17 @@ def set_setting(conn: sqlite3.Connection, key: str, value: Any) -> None:
         "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         (key, json.dumps(value, ensure_ascii=False)),
     )
+
+
+def get_setup_state(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Single source of truth for initial setup & administrator account state."""
+    row = conn.execute("SELECT COUNT(*) AS c FROM users WHERE role IN ('admin', 'superadmin')").fetchone()
+    admin_cnt = int(row["c"]) if row else 0
+    s = get_settings_dict(conn)
+    setup_flag = bool(s.get("setup_completed"))
+    return {
+        "has_admin": admin_cnt > 0,
+        "admin_count": admin_cnt,
+        "setup_completed": setup_flag and admin_cnt > 0,
+        "setup_flag": setup_flag,
+    }

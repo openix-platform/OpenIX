@@ -36,7 +36,7 @@ from ticket_workflow import (
     enrich_ticket_row,
     ensure_ticket_workflow_schema,
 )
-from security_guard import generate_captcha, is_ip_captcha_locked, verify_captcha
+from security_guard import generate_captcha, verify_captcha
 
 router = APIRouter(prefix="/api/v1", tags=["enterprise"])
 
@@ -57,23 +57,6 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
     @r.get("/security/captcha")
     def get_captcha():
         return generate_captcha()
-
-    @r.get("/security/status")
-    def get_security_status(request: Request):
-        ip = _client_ip(request)
-        conn = get_conn()
-        try:
-            s = get_settings_dict(conn)
-            lock_rem = is_ip_captcha_locked(ip)
-            return {
-                "flood_locked": lock_rem > 0,
-                "lock_remaining_sec": lock_rem,
-                "login_captcha_enabled": bool(s.get("login_captcha_enabled", True)),
-                "flood_protection_enabled": bool(s.get("flood_protection_enabled", True)),
-                "peeringdb_only_register": bool(s.get("peeringdb_only_register", True)),
-            }
-        finally:
-            conn.close()
 
     # -----------------------------------------------------------------------
     # 2. User & Corporate Profile + Multi-ASN + Avatar/Company Logo Upload
@@ -1930,6 +1913,12 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
                 raise HTTPException(404, "User not found.")
             full_name = body.full_name.strip() if body.full_name is not None else row["full_name"]
             role = body.role if body.role is not None else row["role"]
+            if row["role"] in ("admin", "superadmin") and role not in ("admin", "superadmin"):
+                admin_cnt = conn.execute(
+                    "SELECT COUNT(*) AS c FROM users WHERE role IN ('admin', 'superadmin')"
+                ).fetchone()["c"]
+                if int(admin_cnt) <= 1:
+                    raise HTTPException(400, "At least one administrator account must remain.")
             perms = json.dumps(body.permissions) if body.permissions is not None else row["permissions_json"]
             if body.reset_2fa:
                 conn.execute(
@@ -1963,6 +1952,14 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
         conn = get_conn()
         try:
             row = conn.execute("SELECT email, role FROM users WHERE id=?", (uid,)).fetchone()
+            if not row:
+                raise HTTPException(404, "User not found.")
+            if row["role"] in ("admin", "superadmin"):
+                admin_cnt = conn.execute(
+                    "SELECT COUNT(*) AS c FROM users WHERE role IN ('admin', 'superadmin')"
+                ).fetchone()["c"]
+                if int(admin_cnt) <= 1:
+                    raise HTTPException(400, "At least one administrator account must remain.")
             conn.execute("DELETE FROM users WHERE id=?", (uid,))
             conn.commit()
             record_audit(

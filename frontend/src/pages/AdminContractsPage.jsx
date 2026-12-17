@@ -13,6 +13,8 @@ import {
   Save,
   ShieldCheck,
   Sparkles,
+  Trash2,
+  Upload,
   X,
   XCircle,
 } from "lucide-react";
@@ -74,12 +76,51 @@ export default function AdminContractsPage() {
   const [subPageSize, setSubPageSize] = useState(10);
   const [busySubId, setBusySubId] = useState(null);
   const [viewingId, setViewingId] = useState(null);
+  const [hasOpSig, setHasOpSig] = useState(false);
+  const [opSigUpdatedAt, setOpSigUpdatedAt] = useState("");
+  const [opSigPreviewUrl, setOpSigPreviewUrl] = useState("");
+  const [uploadingSig, setUploadingSig] = useState(false);
+  const sigInputRef = useRef(null);
 
   // Reject note modal state
   const [rejectTarget, setRejectTarget] = useState(null);
   const [rejectNote, setRejectNote] = useState("");
 
   const bodyRef = useRef(null);
+
+  const loadOpSignaturePreview = useCallback(async (exists) => {
+    if (!exists) {
+      setOpSigPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return "";
+      });
+      return;
+    }
+    try {
+      const token = getAuthToken();
+      const res = await fetch(`/api/v1/admin/contracts/operator-signature?t=${Date.now()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const nextUrl = URL.createObjectURL(blob);
+      setOpSigPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return nextUrl;
+      });
+    } catch {
+      // ignore preview fetch error
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      setOpSigPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return "";
+      });
+    };
+  }, []);
 
   const loadAll = useCallback(
     async (silent = false) => {
@@ -95,14 +136,72 @@ export default function AdminContractsPage() {
         setMissingIxpFields(Array.isArray(cfgRes?.missing_ixp_fields) ? cfgRes.missing_ixp_fields : []);
         setVariables(Array.isArray(cfgRes?.variables) ? cfgRes.variables : []);
         setSubmissions(Array.isArray(subRes?.submissions) ? subRes.submissions : []);
+        const sigExists = Boolean(cfgRes?.has_operator_signature);
+        setHasOpSig(sigExists);
+        setOpSigUpdatedAt(cfgRes?.operator_signature_updated_at || "");
+        loadOpSignaturePreview(sigExists);
       } catch (err) {
         toast({ icon: "error", title: "Load Failed", text: err.message });
       } finally {
         setLoading(false);
       }
     },
-    [toast]
+    [toast, loadOpSignaturePreview]
   );
+
+  const handleUploadOpSignature = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setUploadingSig(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const token = getAuthToken();
+      const res = await fetch("/api/v1/admin/contracts/operator-signature", {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `Upload failed (HTTP ${res.status})`);
+      toast({
+        icon: "success",
+        title: "Operator Signature Uploaded",
+        text: "Your private PNG signature will be embedded in your exchange's Interconnection Agreement and LOA PDFs.",
+      });
+      await loadAll(true);
+    } catch (err) {
+      swal({ icon: "error", title: "Signature Upload Failed", text: err.message });
+    } finally {
+      setUploadingSig(false);
+    }
+  };
+
+  const handleDeleteOpSignature = async () => {
+    const ok = await swal({
+      icon: "warning",
+      title: "Remove Operator Signature?",
+      text: "Generated Interconnection Agreements and LOAs will revert to a blank operator signature line.",
+      confirmText: "Remove Signature",
+      cancelText: "Cancel",
+    });
+    if (!ok) return;
+    setUploadingSig(true);
+    try {
+      await apiSend("/admin/contracts/operator-signature", "DELETE");
+      toast({
+        icon: "success",
+        title: "Operator Signature Removed",
+        text: "Generated PDFs will now use a blank operator signature line.",
+      });
+      await loadAll(true);
+    } catch (err) {
+      swal({ icon: "error", title: "Remove Failed", text: err.message });
+    } finally {
+      setUploadingSig(false);
+    }
+  };
 
   useEffect(() => {
     loadAll();
@@ -527,6 +626,72 @@ export default function AdminContractsPage() {
                 placeholder="e.g. Managing Director / Head of Operations"
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-sky-500 focus:outline-none"
               />
+            </div>
+          </div>
+
+          {/* Self-Uploaded Exchange Operator PNG Signature (Private Per Instance) */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <FileSignature className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span className="font-bold text-slate-900">Exchange Operator Signature (Self-Uploaded Transparent PNG)</span>
+                {hasOpSig ? (
+                  <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                    Active on PDFs
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-500">
+                    Not Uploaded
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Each exchange operator uploads their own transparent PNG signature here (stored privately on your own server volume, never bundled in OpenIX). When uploaded, it is embedded in your operator countersignature block on Agreement and LOA PDFs.
+              </p>
+              {hasOpSig && opSigUpdatedAt && (
+                <div className="text-[10px] font-mono text-slate-400" data-no-translate="1">
+                  Updated: {opSigUpdatedAt}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
+              {hasOpSig && opSigPreviewUrl && (
+                <div className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 shadow-sm" style={{ backgroundColor: "#ffffff" }}>
+                  <img
+                    src={opSigPreviewUrl}
+                    alt="Operator Signature"
+                    className="h-10 max-w-[140px] object-contain"
+                  />
+                </div>
+              )}
+              <input
+                ref={sigInputRef}
+                type="file"
+                accept="image/png"
+                onChange={handleUploadOpSignature}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => sigInputRef.current?.click()}
+                disabled={uploadingSig}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {uploadingSig ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5 text-sky-600" />}
+                {hasOpSig ? "Replace PNG" : "Upload PNG Signature"}
+              </button>
+              {hasOpSig && (
+                <button
+                  type="button"
+                  onClick={handleDeleteOpSignature}
+                  disabled={uploadingSig}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Remove
+                </button>
+              )}
             </div>
           </div>
         </div>

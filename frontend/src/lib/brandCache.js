@@ -26,6 +26,7 @@ export function writeCachedBrand(settings) {
       color_mode: settings.color_mode || "light",
       logo_light_url: settings.logo_light_url || "",
       logo_dark_url: settings.logo_dark_url || "",
+      favicon_url: settings.favicon_url || "",
       is_manrs_member: Boolean(settings.is_manrs_member),
       manrs_url: settings.manrs_url || "",
       is_euroix_member: Boolean(settings.is_euroix_member),

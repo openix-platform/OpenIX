@@ -470,11 +470,30 @@ export default function SettingsWizardPage({ onReloadSetup }) {
       if (reloadMe) await reloadMe();
       if (onReloadSetup) await onReloadSetup();
       notify("ok", "Settings saved and applied live.");
+      return true;
     } catch (ex) {
       notify("err", ex.message);
+      return false;
     } finally {
       setSaving(false);
     }
+  };
+
+  const applyFaviconToHead = (url) => {
+    if (!url || typeof document === "undefined") return;
+    let link = document.querySelector('link[rel="icon"]');
+    if (!link) {
+      link = document.createElement("link");
+      link.setAttribute("rel", "icon");
+      document.head.appendChild(link);
+    }
+    const cleanUrl = String(url).split("?")[0].toLowerCase();
+    if (cleanUrl.endsWith(".svg")) {
+      link.setAttribute("type", "image/svg+xml");
+    } else {
+      link.removeAttribute("type");
+    }
+    link.setAttribute("href", url);
   };
 
   const uploadLogo = async (variant, file) => {
@@ -490,6 +509,9 @@ export default function SettingsWizardPage({ onReloadSetup }) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Upload failed");
       setForm((prev) => ({ ...prev, [variant === "favicon" ? "favicon_url" : `logo_${variant}_url`]: data.url }));
+      if (variant === "favicon" && data.url) {
+        applyFaviconToHead(data.url);
+      }
       if (reloadSettings) await reloadSettings();
       notify("ok", `${variant === "favicon" ? "Favicon" : variant === "light" ? "Light logo" : "Dark logo"} uploaded and active.`);
     } catch (ex) {
@@ -501,7 +523,8 @@ export default function SettingsWizardPage({ onReloadSetup }) {
     if (!testEmail) return;
     setMailTesting(true);
     try {
-      await save();
+      const savedOk = await save();
+      if (!savedOk) return;
       const res = await apiSend("/settings/mail/test", "POST", { to_email: testEmail });
       notify("ok", `Test email delivered via ${res.transport} to ${res.to}`);
     } catch (ex) {
@@ -554,7 +577,8 @@ export default function SettingsWizardPage({ onReloadSetup }) {
 
   const triggerTestAlert = async () => {
     try {
-      await save();
+      const savedOk = await save();
+      if (!savedOk) return;
       const res = await apiSend("/notifications/test", "POST", {});
       notify("ok", `Test alert dispatched (Email: ${res.email_sent ? "Sent" : "Off"}, Webhook: ${res.webhook_sent ? "Sent" : "Off"}).`);
       apiGet("/notifications?limit=15").then((r) => setNotifs(r.items || [])).catch(() => {});
@@ -647,6 +671,14 @@ export default function SettingsWizardPage({ onReloadSetup }) {
             <input type="number" value={form.ixf_id || 0} onChange={(e) => setForm({ ...form, ixf_id: e.target.value })} className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono" />
           </div>
           <div>
+            <label className="block font-semibold text-slate-700 mb-1">PeeringDB IX ID</label>
+            <input type="number" value={form.peeringdb_ix_id ?? 0} onChange={(e) => setForm({ ...form, peeringdb_ix_id: e.target.value })} className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono" />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">VLAN Tag (802.1Q)</label>
+            <input type="number" min={1} max={4094} value={form.vlan_id ?? 100} onChange={(e) => setForm({ ...form, vlan_id: e.target.value })} className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono" />
+          </div>
+          <div>
             <label className="block font-semibold text-slate-700 mb-1">Peering LAN IPv4 (CIDR)</label>
             <input value={form.peering_lan_v4 || ""} onChange={(e) => setForm({ ...form, peering_lan_v4: e.target.value })} className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono" />
           </div>
@@ -659,8 +691,16 @@ export default function SettingsWizardPage({ onReloadSetup }) {
             <input value={form.rs1_ipv4 || ""} onChange={(e) => setForm({ ...form, rs1_ipv4: e.target.value })} className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono" />
           </div>
           <div>
+            <label className="block font-semibold text-slate-700 mb-1">Route Server 1 IPv6</label>
+            <input value={form.rs1_ipv6 || ""} onChange={(e) => setForm({ ...form, rs1_ipv6: e.target.value })} className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono" />
+          </div>
+          <div>
             <label className="block font-semibold text-slate-700 mb-1">Route Server 2 IPv4</label>
             <input value={form.rs2_ipv4 || ""} onChange={(e) => setForm({ ...form, rs2_ipv4: e.target.value })} className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono" />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Route Server 2 IPv6</label>
+            <input value={form.rs2_ipv6 || ""} onChange={(e) => setForm({ ...form, rs2_ipv6: e.target.value })} className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono" />
           </div>
           <div className="md:col-span-2">
             <label className="block font-semibold text-slate-700 mb-1">Birdseye (BIRD 2) Looking Glass API URL</label>
@@ -817,13 +857,17 @@ export default function SettingsWizardPage({ onReloadSetup }) {
           </div>
           <div>
             <label className="block font-semibold text-slate-700 mb-1">NOC Email</label>
-            <input value={form.noc_email || ""} onChange={(e) => setForm({ ...form, noc_email: e.target.value })} placeholder="noc@yourmail.com" className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono" />
+            <input value={form.noc_email || ""} onChange={(e) => setForm({ ...form, noc_email: e.target.value })} placeholder="noc@example-ixp.net" className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono" />
           </div>
           <div>
             <label className="block font-semibold text-slate-700 mb-1">Abuse Email</label>
-            <input value={form.abuse_email || ""} onChange={(e) => setForm({ ...form, abuse_email: e.target.value })} placeholder="abuse@yourmail.com" className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono" />
+            <input value={form.abuse_email || ""} onChange={(e) => setForm({ ...form, abuse_email: e.target.value })} placeholder="abuse@example-ixp.net" className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono" />
           </div>
-          <div className="md:col-span-2">
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">NOC Emergency Phone</label>
+            <input value={form.noc_phone || ""} onChange={(e) => setForm({ ...form, noc_phone: e.target.value })} placeholder="+1 555 0100" className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono" />
+          </div>
+          <div>
             <label className="block font-semibold text-slate-700 mb-1">Website URL</label>
             <input value={form.website || ""} onChange={(e) => setForm({ ...form, website: e.target.value })} placeholder="https://exchange.example.com" className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono" />
           </div>
@@ -999,7 +1043,11 @@ export default function SettingsWizardPage({ onReloadSetup }) {
                           type="file"
                           accept={isFav ? ".ico,.png,.svg,.webp,image/x-icon,image/png,image/svg+xml,image/webp" : "image/png,image/jpeg,image/webp,image/svg+xml"}
                           className="hidden"
-                          onChange={(e) => uploadLogo(variant, e.target.files?.[0])}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = "";
+                            uploadLogo(variant, file);
+                          }}
                         />
                       </label>
                       <input
@@ -1110,7 +1158,21 @@ export default function SettingsWizardPage({ onReloadSetup }) {
                 <label className="block font-semibold text-slate-700 mb-1">Port & Encryption</label>
                 <div className="flex gap-2">
                   <input type="number" value={form.smtp_port || 587} onChange={(e) => setForm({ ...form, smtp_port: e.target.value })} className="w-24 h-9 rounded-md border border-slate-200 px-2 font-mono" />
-                  <select value={form.smtp_security || "starttls"} onChange={(e) => setForm({ ...form, smtp_security: e.target.value })} className="flex-1 h-9 rounded-md border border-slate-200 px-2">
+                  <select
+                    value={form.smtp_security || "starttls"}
+                    onChange={(e) => {
+                      const sec = e.target.value;
+                      const curPort = Number(form.smtp_port);
+                      const defaultPorts = { starttls: 587, ssl: 465, none: 25 };
+                      const isDefaultPort = !form.smtp_port || [25, 465, 587].includes(curPort);
+                      setForm({
+                        ...form,
+                        smtp_security: sec,
+                        ...(isDefaultPort ? { smtp_port: defaultPorts[sec] || 587 } : {}),
+                      });
+                    }}
+                    className="flex-1 h-9 rounded-md border border-slate-200 px-2"
+                  >
                     <option value="starttls">STARTTLS (587)</option>
                     <option value="ssl">SSL/TLS (465)</option>
                     <option value="none">Plain (25)</option>
@@ -1323,10 +1385,15 @@ export default function SettingsWizardPage({ onReloadSetup }) {
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Authorized Callback URL (Register in PeeringDB)</label>
               <div className="flex gap-2">
-                <input readOnly value={form.peeringdb_redirect_uri || callbackUrl} className="flex-1 h-9 rounded-md border border-slate-200 bg-slate-50 px-3 font-mono text-[11px]" />
+                <input
+                  value={form.peeringdb_redirect_uri ?? ""}
+                  onChange={(e) => setForm({ ...form, peeringdb_redirect_uri: e.target.value })}
+                  placeholder={callbackUrl}
+                  className="flex-1 h-9 rounded-md border border-slate-200 bg-white px-3 font-mono text-[11px]"
+                />
                 <button
                   type="button"
-                  onClick={() => { navigator.clipboard.writeText(form.peeringdb_redirect_uri || callbackUrl); notify("ok", "Callback URL copied."); }}
+                  onClick={() => { navigator.clipboard.writeText((form.peeringdb_redirect_uri || "").trim() || callbackUrl); notify("ok", "Callback URL copied."); }}
                   className="rounded-md border border-slate-200 px-3 hover:bg-slate-50"
                 >
                   <Copy className="h-3.5 w-3.5" />
@@ -1348,7 +1415,7 @@ export default function SettingsWizardPage({ onReloadSetup }) {
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Admin Login URL Path</label>
                 <input
-                  value={form.admin_login_path || "/admin-login"}
+                  value={form.admin_login_path ?? ""}
                   onChange={(e) => setForm({ ...form, admin_login_path: e.target.value })}
                   placeholder="/admin-login"
                   className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono"

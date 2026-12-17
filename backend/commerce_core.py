@@ -92,7 +92,8 @@ def compute_tax_minor(amount_minor: int, tax_rate_bps: int) -> int:
     return int(raw.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
-ZERO_DECIMAL_CURRENCIES = {"JPY", "ISK", "KRW", "VND", "CLP", "XOF", "XAF"}
+ZERO_DECIMAL_CURRENCIES = {"JPY", "ISK", "KRW", "VND", "CLP", "PYG", "RWF", "UGX", "XOF", "XAF"}
+THREE_DECIMAL_CURRENCIES = {"KWD", "BHD", "OMR", "JOD", "TND"}
 
 
 def format_minor_currency(amount_minor: int, currency: str = "EUR") -> str:
@@ -100,6 +101,9 @@ def format_minor_currency(amount_minor: int, currency: str = "EUR") -> str:
     cur = (currency or "EUR").strip().upper()
     if cur in ZERO_DECIMAL_CURRENCIES:
         return f"{int(amount_minor):,} {cur}"
+    if cur in THREE_DECIMAL_CURRENCIES:
+        val = (Decimal(int(amount_minor)) / Decimal(1000)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+        return f"{val:,.3f} {cur}"
     val = (Decimal(int(amount_minor)) / Decimal(100)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return f"{val:,.2f} {cur}"
 
@@ -2392,6 +2396,7 @@ def reset_isolated_demo(conn: sqlite3.Connection, actor_email: str) -> dict[str,
         "payments",
         "dunning_events",
         "quality_test_runs",
+        "provisioning_queue",
         "provisioning_jobs",
         "asn_trial_claims",
         "inventory_reservations",
@@ -2402,7 +2407,11 @@ def reset_isolated_demo(conn: sqlite3.Connection, actor_email: str) -> dict[str,
         "payment_provider_configs",
         "catalog_products",
     ):
-        conn.execute(f"DELETE FROM {tbl} WHERE tenant_id = ?", (demo_tid,))
+        has_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)
+        ).fetchone()
+        if has_tbl:
+            conn.execute(f"DELETE FROM {tbl} WHERE tenant_id = ?", (demo_tid,))
     conn.execute("DELETE FROM merchant_tenants WHERE id = ? AND slug = ?", (demo_tid, DEMO_TENANT_SLUG))
     conn.execute(
         "UPDATE commerce_demo_state SET is_demo_seeded = 0, demo_tenant_id = NULL, seeded_at = '', meta_json = '{}' WHERE id = 1"
@@ -2984,11 +2993,20 @@ def build_commerce_core_router(require_user, require_admin) -> APIRouter:
             tenant = resolve_tenant(conn, tenant_id=_effective_tenant_id(payload.tenant_id, x_tenant_id))
             tid = int(tenant["id"])
             uid = int(user["sub"])
-            _, verified_asns = _resolve_user_asns(conn, uid)
+            urow, verified_asns = _resolve_user_asns(conn, uid)
 
             asn = int(payload.asn or (verified_asns[0] if verified_asns else 0))
-            if not _is_admin(user) and payload.asn is not None and verified_asns and asn not in verified_asns:
-                raise HTTPException(403, f"AS{asn} is not verified on your account.")
+            if not _is_admin(user):
+                allowed_asns = set(verified_asns)
+                if urow.get("active_asn"):
+                    try:
+                        active_val = int(urow["active_asn"])
+                        if active_val > 0:
+                            allowed_asns.add(active_val)
+                    except (TypeError, ValueError):
+                        pass
+                if (payload.asn is not None or asn > 0) and asn not in allowed_asns:
+                    raise HTTPException(403, f"AS{asn} is not verified on your account.")
 
             prow = conn.execute(
                 "SELECT * FROM catalog_products WHERE id = ? AND tenant_id = ?",
@@ -3263,6 +3281,20 @@ def build_commerce_core_router(require_user, require_admin) -> APIRouter:
 
             conn.execute("BEGIN IMMEDIATE")
             try:
+                qraw_locked = conn.execute(
+                    "SELECT * FROM quotes WHERE id = ? AND tenant_id = ?",
+                    (int(quote_id), tid),
+                ).fetchone()
+                if not qraw_locked:
+                    raise HTTPException(404, f"Quote {quote_id} not found in tenant {tid}.")
+                q_locked = dict(qraw_locked)
+                if q_locked["status"] != "sent":
+                    raise HTTPException(409, "Quote has already been accepted, expired, or is not in 'sent' state.")
+                if q_locked["valid_until"] and q_locked["valid_until"] < now:
+                    conn.execute("UPDATE quotes SET status = 'expired', updated_at = ? WHERE id = ?", (now, int(quote_id)))
+                    conn.commit()
+                    raise HTTPException(410, "Quote has expired and can no longer be accepted.")
+
                 cur_o = conn.execute(
                     """INSERT INTO orders (
                         tenant_id, order_number, user_id, member_id, asn, product_id, quote_id,
@@ -3318,12 +3350,14 @@ def build_commerce_core_router(require_user, require_admin) -> APIRouter:
                 if primary_res_id is not None:
                     conn.execute("UPDATE orders SET reservation_id = ? WHERE id = ?", (primary_res_id, order_id))
 
-                conn.execute(
+                cur_q = conn.execute(
                     """UPDATE quotes
                        SET status = 'converted', accepted_at = ?, converted_order_id = ?, updated_at = ?
-                       WHERE id = ? AND tenant_id = ?""",
+                       WHERE id = ? AND tenant_id = ? AND status = 'sent'""",
                     (now, order_id, now, int(quote_id), tid),
                 )
+                if cur_q.rowcount != 1:
+                    raise HTTPException(409, "Quote has already been accepted and converted to an order.")
 
                 order_row = dict(conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone())
                 invoice_obj = None
@@ -3332,7 +3366,8 @@ def build_commerce_core_router(require_user, require_admin) -> APIRouter:
 
                 conn.commit()
             except Exception:
-                conn.rollback()
+                if conn.in_transaction:
+                    conn.rollback()
                 raise
 
             record_audit(
@@ -3376,8 +3411,17 @@ def build_commerce_core_router(require_user, require_admin) -> APIRouter:
             urow, verified_asns = _resolve_user_asns(conn, uid)
 
             asn = int(payload.asn or (verified_asns[0] if verified_asns else 0))
-            if not _is_admin(user) and payload.asn is not None and verified_asns and asn not in verified_asns:
-                raise HTTPException(403, f"AS{asn} is not verified on your account.")
+            if not _is_admin(user):
+                allowed_asns = set(verified_asns)
+                if urow.get("active_asn"):
+                    try:
+                        active_val = int(urow["active_asn"])
+                        if active_val > 0:
+                            allowed_asns.add(active_val)
+                    except (TypeError, ValueError):
+                        pass
+                if (payload.asn is not None or asn > 0) and asn not in allowed_asns:
+                    raise HTTPException(403, f"AS{asn} is not verified on your account.")
 
             prow = conn.execute(
                 "SELECT * FROM catalog_products WHERE id = ? AND tenant_id = ?",

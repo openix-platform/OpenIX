@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="140" height="44" viewBox="0 0 140 44" role="img" aria-label="Flutterwave">
+  <title>Flutterwave</title>
+  <rect x="1" y="1" width="138" height="42" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1" />
+  <g transform="translate(8, 10) scale(0.95)">
+    <path d="M4.2 15.8C5.4 9.5 11.4 5.0 19.6 5.2C17.2 9.4 13.8 11.8 9.2 12.6C13.0 11.6 16.5 11.8 19.4 13.4C15.2 17.8 9.2 19.6 4.2 15.8Z" fill="#FB9129" />
+    <path d="M5.4 17.2C8.8 14.0 13.8 13.2 18.6 14.6C15.4 18.6 10.2 20.0 5.4 17.2Z" fill="#F5A623" />
+    <path d="M4.6 14.2C6.4 9.4 10.8 6.4 16.0 5.8C13.2 9.2 9.8 12.0 4.6 14.2Z" fill="#00AB84" />
+  </g>
+  <text x="35" y="28" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="800" letter-spacing="-0.5">flutterwave</text>
+</svg>

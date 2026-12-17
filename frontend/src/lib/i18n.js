@@ -369,6 +369,7 @@ function _readSavedLang() {
 const _ORIG_TEXT = new WeakMap();
 const _LAST_APPLIED = new WeakMap();
 const _ORIG_ATTR = new WeakMap();
+const _LAST_APPLIED_ATTR = new WeakMap();
 
 function _normalize(s) {
   return (s || "").replace(/\s+/g, " ").trim();
@@ -415,7 +416,8 @@ function _applyPhraseMapToNode(root, lang, phrases) {
       if (node.nodeValue !== nextVal) node.nodeValue = nextVal;
       _LAST_APPLIED.set(node, nextVal);
     } else {
-      _LAST_APPLIED.set(node, raw);
+      if (node.nodeValue !== orig) node.nodeValue = orig;
+      _LAST_APPLIED.set(node, orig);
     }
   }
 
@@ -424,19 +426,40 @@ function _applyPhraseMapToNode(root, lang, phrases) {
   els.forEach((el) => {
     if (el.closest("[data-no-translate='1']")) return;
     let saved = _ORIG_ATTR.get(el);
+    let lastApplied = _LAST_APPLIED_ATTR.get(el);
     if (!saved) {
-      saved = { placeholder: el.getAttribute("placeholder"), title: el.getAttribute("title") };
+      saved = {};
       _ORIG_ATTR.set(el, saved);
     }
+    if (!lastApplied) {
+      lastApplied = {};
+      _LAST_APPLIED_ATTR.set(el, lastApplied);
+    }
     ["placeholder", "title"].forEach((attr) => {
+      const curVal = el.getAttribute(attr);
+      if (curVal === null) {
+        delete saved[attr];
+        delete lastApplied[attr];
+        return;
+      }
+      if (!(attr in saved) || (attr in lastApplied && curVal !== lastApplied[attr])) {
+        saved[attr] = curVal;
+      }
       const origVal = saved[attr];
       if (!origVal) return;
       if (lang === "en") {
-        if (el.getAttribute(attr) !== origVal) el.setAttribute(attr, origVal);
+        if (curVal !== origVal) el.setAttribute(attr, origVal);
+        lastApplied[attr] = origVal;
         return;
       }
       const hit = phrases[_normalize(origVal)];
-      if (hit && el.getAttribute(attr) !== hit) el.setAttribute(attr, hit);
+      if (hit) {
+        if (curVal !== hit) el.setAttribute(attr, hit);
+        lastApplied[attr] = hit;
+      } else {
+        if (curVal !== origVal) el.setAttribute(attr, origVal);
+        lastApplied[attr] = origVal;
+      }
     });
   });
 }
@@ -447,7 +470,7 @@ export function I18nProvider({ children }) {
 
   const loadLocale = useCallback((code) => {
     if (code === "en") return;
-    fetch(`/locales/${code}.json?v=9`)
+    fetch(`/locales/${code}.json?v=10`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data) setExtraDicts((prev) => ({ ...prev, [code]: data }));
@@ -480,17 +503,34 @@ export function I18nProvider({ children }) {
 
     let timerId = null;
     let rafId = null;
+    let applying = false;
+    let obs = null;
     const execute = () => {
-      rafId = requestAnimationFrame(() => _applyPhraseMapToNode(root, lang, phrases));
+      rafId = requestAnimationFrame(() => {
+        applying = true;
+        try {
+          _applyPhraseMapToNode(root, lang, phrases);
+          if (obs) obs.takeRecords();
+        } finally {
+          applying = false;
+        }
+      });
     };
     const schedule = () => {
+      if (applying) return;
       if (timerId) clearTimeout(timerId);
       timerId = setTimeout(execute, 60);
     };
 
+    obs = new MutationObserver(schedule);
+    obs.observe(root, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["placeholder", "title"],
+    });
     execute();
-    const obs = new MutationObserver(schedule);
-    obs.observe(root, { childList: true, subtree: true });
     return () => {
       obs.disconnect();
       if (timerId) clearTimeout(timerId);

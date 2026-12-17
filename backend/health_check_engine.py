@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import html
 import ipaddress
+import re
 import ssl
 import time
 import urllib.parse
@@ -278,22 +280,43 @@ async def _probe_euroix(client: httpx.AsyncClient, ixf_id: int, euroix_url: str)
     out: dict[str, Any] = {"attempted": False, "ok": False}
     if ixf_id > 0:
         out["attempted"] = True
-        api_url = f"https://ixpdb.euro-ix.net/api/v1/ixp/{ixf_id}/"
+        explore_url = f"https://ixpdb.euro-ix.net/en/explore/ixp/{ixf_id}/"
         try:
-            resp = await client.get(api_url, headers={"Accept": "application/json", "User-Agent": HTTP_USER_AGENT})
+            resp = await client.get(
+                explore_url,
+                headers={
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "User-Agent": HTTP_USER_AGENT,
+                },
+                follow_redirects=True,
+            )
             out["http_status"] = resp.status_code
             if resp.status_code == 200:
-                data = resp.json()
-                out["ok"] = True
-                out["short_name"] = str(data.get("short_name") or "")
-                out["name"] = str(data.get("name") or "")
-                out["country"] = str(data.get("country") or "")
-                out["city"] = str(data.get("city") or "")
-                out["ixf_url"] = str(data.get("ixf_id_url") or data.get("url") or "")
-                return out
-            out["error"] = f"Euro-IX IXPDB API returned HTTP {resp.status_code}"
+                body = resp.text or ""
+                title_match = re.search(r"<title[^>]*>(.*?)</title>", body, flags=re.IGNORECASE | re.DOTALL)
+                raw_title = html.unescape(re.sub(r"\s+", " ", title_match.group(1)).strip()) if title_match else ""
+                title_lower = raw_title.lower()
+                head_sample = body[:4096].lower()
+                is_soft_404 = (
+                    not body.strip()
+                    or "404" in title_lower
+                    or "not found" in title_lower
+                    or "page not found" in head_sample
+                )
+                if not is_soft_404:
+                    out["ok"] = True
+                    out["url_reachable"] = True
+                    out["url_http_status"] = resp.status_code
+                    out["ixf_url"] = str(resp.url)
+                    cleaned_name = re.sub(r"\s*[-|]\s*(ixpdb|euro-ix).*$", "", raw_title, flags=re.IGNORECASE).strip()
+                    if cleaned_name and cleaned_name.lower() not in {"ixpdb", "euro-ix", "euro-ix ixpdb"}:
+                        out["name"] = cleaned_name
+                    return out
+                out["error"] = f"Euro-IX IXPDB page not found for IX-F #{ixf_id}"
+            else:
+                out["error"] = f"Euro-IX IXPDB returned HTTP {resp.status_code}"
         except Exception as exc:
-            out["error"] = f"Euro-IX IXPDB API unreachable: {exc.__class__.__name__}"
+            out["error"] = f"Euro-IX IXPDB unreachable: {exc.__class__.__name__}"
 
     clean_url = (euroix_url or "").strip()
     if clean_url.startswith(("http://", "https://")):
@@ -740,10 +763,20 @@ def _evaluate_checks(
         eix_ev.append(f"Euro-IX profile URL: {euroix_url}")
     if eix_live:
         if eix_ext.get("ok"):
-            if eix_ext.get("name"):
-                eix_ev.append(f"Live Euro-IX IXPDB API verified: '{eix_ext.get('name')}' ({eix_ext.get('country')}/{eix_ext.get('city')}).")
+            if eix_ext.get("name") and (eix_ext.get("country") or eix_ext.get("city")):
+                eix_ev.append(
+                    f"Live Euro-IX IXPDB verified: '{eix_ext.get('name')}' "
+                    f"({eix_ext.get('country') or '-'}/{eix_ext.get('city') or '-'})."
+                )
+            elif eix_ext.get("name"):
+                eix_ev.append(
+                    f"Live Euro-IX IXPDB verified: '{eix_ext.get('name')}' "
+                    f"(HTTP {eix_ext.get('http_status') or 200})."
+                )
             elif eix_ext.get("url_reachable"):
-                eix_ev.append(f"Live Euro-IX URL verified reachable (HTTP {eix_ext.get('url_http_status')}).")
+                eix_ev.append(
+                    f"Live Euro-IX URL verified reachable (HTTP {eix_ext.get('url_http_status') or eix_ext.get('http_status')})."
+                )
         else:
             eix_ev.append(f"Live Euro-IX verification notice: {eix_ext.get('error') or 'record not found'}.")
 
@@ -782,7 +815,7 @@ def _evaluate_checks(
    - Set **IX-F Member Export URL** to `{website_base}/ixf-members.json`.
 
 2. **Obtain Your Official `ixf_id`**
-   - Once approved, your URL will be `https://ixpdb.euro-ix.net/en/ixpdb/ixp/<IXF_ID>/`.
+   - Once approved, your URL will be `https://ixpdb.euro-ix.net/en/explore/ixp/<IXF_ID>/`.
    - Enter `<IXF_ID>` into **Admin -> Settings -> Exchange Identity -> IX-F ID**.
 
 3. **Apply for Euro-IX Association Membership (Optional for Associate/Full Status)**

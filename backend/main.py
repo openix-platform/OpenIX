@@ -7,9 +7,11 @@ import datetime
 import hashlib
 import ipaddress
 import json
+import mimetypes
 import os
 import re
 import secrets
+import sqlite3
 import urllib.parse
 from pathlib import Path
 from typing import Any, Optional
@@ -20,7 +22,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+# Ensure modern web image/icon MIME types are always registered (prevents text/plain + nosniff failures)
+mimetypes.add_type("image/webp", ".webp")
+mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("image/x-icon", ".ico")
 
 from collectors import (
     euroix_fetch_ixp_and_members,
@@ -36,7 +43,7 @@ from collectors import (
     verify_asn_rpki,
 )
 from config_gen import generate_config, generate_full_rs_config
-from database import DATA_DIR, get_conn, get_settings_dict, init_db, record_audit, set_setting
+from database import DATA_DIR, get_conn, get_settings_dict, get_setup_state, init_db, record_audit, set_setting
 from enterprise_routes import build_enterprise_router
 from cms_builder import build_cms_router
 from speedtest_engine import build_speedtest_router
@@ -111,11 +118,21 @@ PRIVATE_ADMIN_SETTING_KEYS = SECRET_SETTING_KEYS | {
     "smtp_host",
     "smtp_port",
     "smtp_user",
+    "smtp_security",
+    "ses_region",
     "ses_smtp_user",
+    "mail_provider",
+    "mail_from_email",
     "mailtransit_api_url",
+    "notify_emails",
     "notify_email_to",
+    "peeringdb_client_id",
+    "ai_provider",
     "ai_api_url",
+    "ai_model",
+    "ai_models",
     "ai_system_prompt",
+    "flood_limit_per_min",
 }
 _OAUTH_STATES: dict[str, float] = {}
 
@@ -207,8 +224,11 @@ async def perf_cache_and_security_headers(request: Request, call_next):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-    resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
-    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").split(",")[0].strip().lower()
+    raw_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.hostname or "").split(",")[0].strip().lower()
+    hostname = raw_host.split("]")[0].lstrip("[") if raw_host.startswith("[") else raw_host.split(":")[0]
+    if proto == "https" or hostname in ("localhost", "127.0.0.1"):
+        resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
     if proto == "https":
         resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload")
     if not path.startswith("/embed/") and not path.startswith("/api/v1/public/embed/"):
@@ -216,7 +236,7 @@ async def perf_cache_and_security_headers(request: Request, call_next):
         if "text/html" in (resp.headers.get("content-type") or ""):
             resp.headers.setdefault(
                 "Content-Security-Policy",
-                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' ws: wss: https:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' ws: wss: https:; frame-src 'self' https:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'",
             )
             resp.headers.setdefault("Link", "</.well-known/ard.json>; rel=\"ard\"")
     return resp
@@ -229,10 +249,18 @@ async def flood_and_captcha_guard(request: Request, call_next):
         xff = request.headers.get("x-forwarded-for", "")
         ip = xff.split(",")[0].strip() if xff else (request.client.host if request.client else "127.0.0.1")
         conn = get_conn()
+        is_initial_setup = False
         try:
             s = get_settings_dict(conn)
             enabled = bool(s.get("flood_protection_enabled", True))
-            limit_pm = int(s.get("flood_limit_per_min") or 120)
+            try:
+                limit_pm = int(s.get("flood_limit_per_min") or 120)
+                if limit_pm < 1:
+                    limit_pm = 120
+            except (ValueError, TypeError):
+                limit_pm = 120
+            if path.startswith("/api/v1/setup/"):
+                is_initial_setup = not get_setup_state(conn)["setup_completed"]
         finally:
             conn.close()
 
@@ -243,7 +271,7 @@ async def flood_and_captcha_guard(request: Request, call_next):
                     status_code=429,
                     content={"detail": "Too many read requests. Please slow down briefly."},
                 )
-        elif request.method in {"POST", "PUT", "DELETE"}:
+        elif request.method in {"POST", "PUT", "DELETE"} and not is_initial_setup:
             st = record_and_check_flood(ip, enabled=enabled, limit_per_min=limit_pm)
             if st["locked"]:
                 cap_tok = request.headers.get("x-captcha-token", "")
@@ -618,20 +646,115 @@ def _query_real_traffic(conn, scope: str, target_id: int, time_range: str) -> di
 # ---------------------------------------------------------------------------
 # Health, Real Setup Wizard & Auth
 # ---------------------------------------------------------------------------
+_EMAIL_SIMPLE_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+_ADMIN_LOGIN_PATH_RE = re.compile(r"^/[a-zA-Z0-9][a-zA-Z0-9/_-]{1,63}$")
+_RESERVED_ADMIN_LOGIN_PATHS = {
+    "/",
+    "/login",
+    "/register",
+    "/setup",
+    "/admin",
+    "/portal",
+    "/api",
+    "/assets",
+    "/2fa",
+    "/forgot-password",
+    "/legal",
+    "/docs",
+    "/p",
+    "/u",
+    "/embed",
+    "/lg",
+    "/statistics",
+    "/looking-glass",
+    "/peering-matrix",
+    "/health-check",
+    "/store",
+    "/contracts",
+}
+
+
+def _validate_admin_login_path(path: str) -> str:
+    p = (path or "").strip()
+    if "//" in p or "?" in p or "#" in p or any(ch.isspace() for ch in p):
+        raise ValueError("admin_login_path cannot contain '//', '?', '#', or whitespace.")
+    if not p.startswith("/"):
+        raise ValueError("admin_login_path must start with '/'.")
+    if len(p) > 1:
+        p = p.rstrip("/")
+    if not _ADMIN_LOGIN_PATH_RE.match(p):
+        raise ValueError("admin_login_path must match ^/[a-zA-Z0-9][a-zA-Z0-9/_-]{1,63}$.")
+    low = p.lower()
+    if low in _RESERVED_ADMIN_LOGIN_PATHS or low.startswith("/admin/") or low.startswith("/api/"):
+        raise ValueError(f"admin_login_path '{p}' conflicts with a reserved route.")
+    return p
+
+
+def _validate_http_url(val: str, field_name: str, allow_relative: bool = False) -> str:
+    v = (val or "").strip()
+    if not v:
+        return ""
+    if any(ch.isspace() for ch in v):
+        raise ValueError(f"{field_name} cannot contain whitespace.")
+    low = v.lower()
+    if low.startswith(("javascript:", "data:", "vbscript:", "file:")):
+        raise ValueError(f"{field_name} contains a disallowed URL scheme.")
+    if allow_relative and v.startswith("/") and not v.startswith("//"):
+        return v
+    if "://" not in v:
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", v) and not re.match(r"^[a-zA-Z0-9.-]+:\d+(/.*)?$", v):
+            raise ValueError(f"{field_name} must be an http:// or https:// URL.")
+        v = f"https://{v}"
+    parsed = urllib.parse.urlparse(v)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"{field_name} must be a valid http(s):// URL.")
+    return v
+
+
+def _validate_opt_cidr(val: str, family: int, field_name: str) -> str:
+    v = (val or "").strip()
+    if not v:
+        return ""
+    if "/" not in v:
+        raise ValueError(f"{field_name} must include a CIDR prefix length (e.g. /24 or /64).")
+    try:
+        if family == 4:
+            ipaddress.IPv4Network(v, strict=False)
+        else:
+            ipaddress.IPv6Network(v, strict=False)
+    except ValueError as exc:
+        raise ValueError(f"Invalid IPv{family} CIDR for {field_name}: {exc}")
+    return v
+
+
+def _validate_opt_ip(val: str, family: int, field_name: str) -> str:
+    v = (val or "").strip()
+    if not v:
+        return ""
+    try:
+        if family == 4:
+            ipaddress.IPv4Address(v)
+        else:
+            ipaddress.IPv6Address(v)
+    except ValueError as exc:
+        raise ValueError(f"Invalid IPv{family} address for {field_name}: {exc}")
+    return v
+
+
 class SetupCompleteIn(BaseModel):
     admin_email: str
-    admin_name: str = ""
+    admin_name: str
     admin_password: str = Field(..., min_length=6)
     ixp_name: str
     ixp_shortname: str
-    ixf_id: int = 0
-    peeringdb_ix_id: int = 0
+    ixf_id: int = Field(0, ge=0)
+    peeringdb_ix_id: int = Field(0, ge=0)
     ixp_asn: int = Field(..., ge=1, le=4294967295)
     country: str = ""
     city: str = ""
     peering_lan_v4: str = ""
     peering_lan_v6: str = ""
-    vlan_id: int = 100
+    vlan_id: int = Field(100, ge=1, le=4094)
     rs1_ipv4: str = ""
     rs1_ipv6: str = ""
     rs2_ipv4: str = ""
@@ -646,11 +769,15 @@ class SetupCompleteIn(BaseModel):
     auth_theme: str = "follow_site"
     auth_layout: str = "split-left"
     mail_template_theme: str = "follow_site"
+    logo_light_url: str = ""
+    logo_dark_url: str = ""
+    favicon_url: str = ""
     require_2fa: bool = False
     admin_login_path: str = "/admin-login"
-    abuse_email: str = "abuse@yourmail.com"
+    abuse_email: str = ""
     peeringdb_client_id: str = ""
     peeringdb_client_secret: str = ""
+    peeringdb_redirect_uri: str = ""
     peeringdb_oauth_enabled: bool = True
     peeringdb_only_register: bool = True
     ixp_legal_name: str = ""
@@ -659,6 +786,64 @@ class SetupCompleteIn(BaseModel):
     ixp_signatory_name: str = ""
     ixp_signatory_title: str = "Exchange Director"
     ixp_jurisdiction: str = "European Union / Local Jurisdiction"
+
+    @field_validator("admin_name", "ixp_name", "ixp_shortname")
+    @classmethod
+    def _v_non_empty_text(cls, v: str) -> str:
+        s = (v or "").strip()
+        if not s:
+            raise ValueError("Field cannot be empty.")
+        return s
+
+    @field_validator("admin_email")
+    @classmethod
+    def _v_admin_email(cls, v: str) -> str:
+        s = (v or "").strip().lower()
+        if not _EMAIL_SIMPLE_RE.match(s):
+            raise ValueError("Valid administrator email address is required.")
+        return s
+
+    @field_validator("admin_password")
+    @classmethod
+    def _v_admin_password(cls, v: str) -> str:
+        if not v or len(v.strip()) < 6:
+            raise ValueError("Administrator password must be at least 6 non-whitespace characters.")
+        return v
+
+    @field_validator("peering_lan_v4")
+    @classmethod
+    def _v_lan_v4(cls, v: str) -> str:
+        return _validate_opt_cidr(v, 4, "peering_lan_v4")
+
+    @field_validator("peering_lan_v6")
+    @classmethod
+    def _v_lan_v6(cls, v: str) -> str:
+        return _validate_opt_cidr(v, 6, "peering_lan_v6")
+
+    @field_validator("rs1_ipv4", "rs2_ipv4")
+    @classmethod
+    def _v_rs_v4(cls, v: str) -> str:
+        return _validate_opt_ip(v, 4, "route_server_ipv4")
+
+    @field_validator("rs1_ipv6", "rs2_ipv6")
+    @classmethod
+    def _v_rs_v6(cls, v: str) -> str:
+        return _validate_opt_ip(v, 6, "route_server_ipv6")
+
+    @field_validator("website", "birdseye_url", "peeringdb_redirect_uri")
+    @classmethod
+    def _v_http_urls(cls, v: str) -> str:
+        return _validate_http_url(v, "url", allow_relative=False)
+
+    @field_validator("logo_light_url", "logo_dark_url", "favicon_url")
+    @classmethod
+    def _v_asset_urls(cls, v: str) -> str:
+        return _validate_http_url(v, "asset_url", allow_relative=True)
+
+    @field_validator("admin_login_path")
+    @classmethod
+    def _v_admin_login_path(cls, v: str) -> str:
+        return _validate_admin_login_path(v)
 
 
 class LoginIn(BaseModel):
@@ -698,14 +883,14 @@ class MailTestIn(BaseModel):
 class SettingsUpdateIn(BaseModel):
     ixp_name: Optional[str] = None
     ixp_shortname: Optional[str] = None
-    ixf_id: Optional[int] = None
-    peeringdb_ix_id: Optional[int] = None
-    ixp_asn: Optional[int] = None
+    ixf_id: Optional[int] = Field(default=None, ge=0)
+    peeringdb_ix_id: Optional[int] = Field(default=None, ge=0)
+    ixp_asn: Optional[int] = Field(default=None, ge=1, le=4294967295)
     country: Optional[str] = None
     city: Optional[str] = None
     peering_lan_v4: Optional[str] = None
     peering_lan_v6: Optional[str] = None
-    vlan_id: Optional[int] = None
+    vlan_id: Optional[int] = Field(default=None, ge=1, le=4094)
     rs1_ipv4: Optional[str] = None
     rs1_ipv6: Optional[str] = None
     rs2_ipv4: Optional[str] = None
@@ -720,6 +905,13 @@ class SettingsUpdateIn(BaseModel):
     abuse_email: Optional[str] = None
     noc_phone: Optional[str] = None
     powered_by_osnet: Optional[bool] = None
+    # Legal Entity & Contract Signatory
+    ixp_legal_name: Optional[str] = None
+    ixp_tax_id: Optional[str] = None
+    ixp_registered_address: Optional[str] = None
+    ixp_signatory_name: Optional[str] = None
+    ixp_signatory_title: Optional[str] = None
+    ixp_jurisdiction: Optional[str] = None
     # Theme, Branding & Logos
     theme_layout: Optional[str] = None  # mega-menu | sidebar-classic | header-topbar | compact-rail
     color_mode: Optional[str] = None    # light | dark
@@ -763,7 +955,7 @@ class SettingsUpdateIn(BaseModel):
     mailtransit_api_url: Optional[str] = None
     mailtransit_api_key: Optional[str] = None
     smtp_host: Optional[str] = None
-    smtp_port: Optional[int] = None
+    smtp_port: Optional[int] = Field(default=None, ge=1, le=65535)
     smtp_user: Optional[str] = None
     smtp_pass: Optional[str] = None
     smtp_security: Optional[str] = None  # starttls | ssl | none
@@ -780,7 +972,7 @@ class SettingsUpdateIn(BaseModel):
     admin_login_path: Optional[str] = None
     login_captcha_enabled: Optional[bool] = None
     flood_protection_enabled: Optional[bool] = None
-    flood_limit_per_min: Optional[int] = None
+    flood_limit_per_min: Optional[int] = Field(default=None, ge=20, le=10000)
     peeringdb_only_register: Optional[bool] = None
     active_member_only_login: Optional[bool] = None
     # AS112 Sink Service (Health Check Grade A+)
@@ -812,6 +1004,55 @@ class SettingsUpdateIn(BaseModel):
     notify_emails: Optional[str] = None
     notify_webhook_enabled: Optional[bool] = None
     notify_webhook_url: Optional[str] = None
+
+    @field_validator("admin_login_path")
+    @classmethod
+    def _v_opt_admin_login_path(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return _validate_admin_login_path(v)
+
+    @field_validator("peering_lan_v4")
+    @classmethod
+    def _v_opt_lan_v4(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return _validate_opt_cidr(v, 4, "peering_lan_v4")
+
+    @field_validator("peering_lan_v6")
+    @classmethod
+    def _v_opt_lan_v6(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return _validate_opt_cidr(v, 6, "peering_lan_v6")
+
+    @field_validator("rs1_ipv4", "rs2_ipv4")
+    @classmethod
+    def _v_opt_rs_v4(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return _validate_opt_ip(v, 4, "route_server_ipv4")
+
+    @field_validator("rs1_ipv6", "rs2_ipv6")
+    @classmethod
+    def _v_opt_rs_v6(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return _validate_opt_ip(v, 6, "route_server_ipv6")
+
+    @field_validator("website", "birdseye_url", "peeringdb_redirect_uri", "manrs_url", "euroix_url")
+    @classmethod
+    def _v_opt_http_urls(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return _validate_http_url(v, "url", allow_relative=False)
+
+    @field_validator("og_image_url", "logo_light_url", "logo_dark_url", "favicon_url")
+    @classmethod
+    def _v_opt_asset_urls(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return _validate_http_url(v, "asset_url", allow_relative=True)
 
 
 @app.api_route("/api/v1/health", methods=["GET", "HEAD"])
@@ -904,38 +1145,186 @@ def setup_status():
     conn = get_conn()
     try:
         s = get_settings_dict(conn)
-        u_cnt = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
+        st = get_setup_state(conn)
         return {
-            "setup_completed": bool(s.get("setup_completed")) and u_cnt > 0,
-            "has_admin": u_cnt > 0,
-            "admin_login_path": s.get("admin_login_path") or "/admin-login",
+            "setup_completed": st["setup_completed"],
+            "has_admin": st["has_admin"],
+            "admin_login_path": (s.get("admin_login_path") or "/admin-login").strip() or "/admin-login",
         }
     finally:
         conn.close()
 
 
 @app.post("/api/v1/setup/complete")
-def setup_complete(body: SetupCompleteIn):
+def setup_complete(body: SetupCompleteIn, request: Request):
     conn = get_conn()
+    conn.isolation_level = None
+    in_tx = False
     try:
-        u_cnt = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
-        if u_cnt > 0 or bool(get_settings_dict(conn).get("setup_completed")):
-            raise HTTPException(403, "Setup is permanently locked after initial installation. Please sign in as administrator.")
+        conn.execute("BEGIN IMMEDIATE")
+        in_tx = True
+        st = get_setup_state(conn)
+        if st["has_admin"] or st["setup_flag"]:
+            conn.execute("ROLLBACK")
+            in_tx = False
+            raise HTTPException(
+                403,
+                "Setup is permanently locked after initial installation. Please sign in as administrator.",
+            )
+
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        admin_email = body.admin_email.strip().lower()
+        admin_name = body.admin_name.strip()
         pw_hash = _hash_password(body.admin_password)
         cur = conn.execute(
             "INSERT INTO users (email, full_name, role, password_hash, created_at) VALUES (?, ?, 'admin', ?, ?)",
-            (body.admin_email.strip().lower(), body.admin_name.strip(), pw_hash, now),
+            (admin_email, admin_name, pw_hash, now),
         )
         user_id = cur.lastrowid
 
         cfg = body.model_dump(exclude={"admin_email", "admin_name", "admin_password"})
+        # Clean whitespace on optional text fields and preserve legal defaults
+        for tk in (
+            "country", "city", "noc_email", "abuse_email", "noc_phone",
+            "peeringdb_client_id", "peeringdb_client_secret", "peeringdb_redirect_uri",
+            "ixp_legal_name", "ixp_tax_id", "ixp_registered_address", "ixp_signatory_name",
+        ):
+            if isinstance(cfg.get(tk), str):
+                cfg[tk] = cfg[tk].strip()
+        cfg["ixp_signatory_title"] = (cfg.get("ixp_signatory_title") or "").strip() or "Exchange Director"
+        cfg["ixp_jurisdiction"] = (cfg.get("ixp_jurisdiction") or "").strip() or "European Union / Local Jurisdiction"
+
+        # Server-side deferPeeringDb guard: never allow registration deadlock without OAuth credentials
+        if not (cfg.get("peeringdb_client_id") and cfg.get("peeringdb_client_secret")):
+            cfg["peeringdb_oauth_enabled"] = False
+            cfg["peeringdb_only_register"] = False
+
         cfg["setup_completed"] = True
         for k, v in cfg.items():
             set_setting(conn, k, v)
-        conn.commit()
-        user = {"id": user_id, "email": body.admin_email.strip().lower(), "full_name": body.admin_name.strip(), "role": "admin"}
-        return {"ok": True, "token": _issue_token(user), "user": user, "settings": get_settings_dict(conn)}
+
+        # Create primary VLAN row in `vlans` if empty
+        if conn.execute("SELECT COUNT(*) AS c FROM vlans").fetchone()["c"] == 0:
+            conn.execute(
+                """INSERT INTO vlans (name, vlan_tag, ipv4_prefix, ipv6_prefix, is_private, notes, created_at)
+                   VALUES (?, ?, ?, ?, 0, ?, ?)""",
+                (
+                    f"{cfg['ixp_shortname']} Public Peering LAN",
+                    int(cfg.get("vlan_id") or 100),
+                    cfg.get("peering_lan_v4") or "",
+                    cfg.get("peering_lan_v6") or "",
+                    "Primary Peering LAN (created during initial setup)",
+                    now,
+                ),
+            )
+
+        conn.execute("COMMIT")
+        in_tx = False
+        conn.isolation_level = ""
+
+        # Refresh/re-seed default CMS home page & config with newly saved IXP brand & color_mode if never customized
+        try:
+            from cms_builder import (
+                build_default_design,
+                build_default_footer,
+                build_default_home_layout,
+                build_default_navigation,
+                init_cms_tables,
+            )
+            init_cms_tables()
+            saved_s = get_settings_dict(conn)
+            cms_now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            page_rows = conn.execute("SELECT id, slug, created_at, updated_at FROM cms_pages").fetchall()
+            cms_customized = False
+            if len(page_rows) > 1:
+                cms_customized = True
+            elif len(page_rows) == 1:
+                pr = page_rows[0]
+                if pr["slug"] != "home" or pr["created_at"] != pr["updated_at"]:
+                    cms_customized = True
+            if not cms_customized:
+                new_layout = build_default_home_layout(saved_s)
+                seo_t = (saved_s.get("site_title") or saved_s.get("ixp_name") or "OpenIX").strip()
+                seo_d = (saved_s.get("meta_description") or "").strip()
+                if len(page_rows) == 1:
+                    conn.execute(
+                        "UPDATE cms_pages SET seo_title=?, seo_description=?, layout_json=?, created_at=?, updated_at=? WHERE id=?",
+                        (seo_t, seo_d, json.dumps(new_layout, ensure_ascii=False), cms_now, cms_now, page_rows[0]["id"]),
+                    )
+                else:
+                    conn.execute(
+                        """INSERT INTO cms_pages (slug, title, is_homepage, is_published, seo_title, seo_description, layout_json, translations_json, created_at, updated_at)
+                           VALUES ('home', 'Homepage', 1, 1, ?, ?, ?, '{}', ?, ?)""",
+                        (seo_t, seo_d, json.dumps(new_layout, ensure_ascii=False), cms_now, cms_now),
+                    )
+                design_obj = build_default_design()
+                if saved_s.get("color_mode") in ("light", "dark"):
+                    design_obj["default_color_mode"] = saved_s["color_mode"]
+                for ckey, cval in (
+                    ("design", design_obj),
+                    ("navigation", build_default_navigation(saved_s)),
+                    ("footer", build_default_footer(saved_s)),
+                ):
+                    conn.execute(
+                        "INSERT INTO cms_config (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
+                        (ckey, json.dumps(cval, ensure_ascii=False), cms_now),
+                    )
+                conn.commit()
+        except Exception:
+            pass
+
+        record_audit(
+            conn,
+            admin_email,
+            "admin",
+            "setup.complete",
+            "system",
+            user_id,
+            f"Completed initial OpenIX setup for {cfg['ixp_name']} ({cfg['ixp_shortname']}, AS{cfg['ixp_asn']})",
+            _req_ip(request),
+        )
+        invalidate_seo_cache()
+
+        req_2fa = bool(cfg.get("require_2fa"))
+        user = {
+            "id": user_id,
+            "email": admin_email,
+            "full_name": admin_name,
+            "role": "admin",
+            "totp_enabled": False,
+            "require_2fa": req_2fa,
+            "needs_2fa_setup": req_2fa,
+        }
+        return {
+            "ok": True,
+            "token": _issue_token(user),
+            "user": user,
+            "settings": _mask_settings(get_settings_dict(conn)),
+        }
+    except sqlite3.IntegrityError:
+        if in_tx:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+        raise HTTPException(
+            409,
+            "Setup has already been initialized or an administrator with this email already exists.",
+        )
+    except HTTPException:
+        if in_tx:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+        raise
+    except Exception:
+        if in_tx:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+        raise
     finally:
         conn.close()
 
@@ -1414,8 +1803,7 @@ def get_settings():
     conn = get_conn()
     try:
         s = get_settings_dict(conn)
-        u_cnt = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
-        s["setup_completed"] = bool(s.get("setup_completed")) and u_cnt > 0
+        s["setup_completed"] = get_setup_state(conn)["setup_completed"]
         s.setdefault("theme_layout", "mega-menu")
         s.setdefault("color_mode", "light")
         return _public_settings(s)
@@ -1428,11 +1816,10 @@ def get_settings_admin(admin=Depends(require_admin)):
     conn = get_conn()
     try:
         s = get_settings_dict(conn)
-        u_cnt = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
-        s["setup_completed"] = bool(s.get("setup_completed")) and u_cnt > 0
-        s.setdefault("theme_layout", "sidebar-classic")
+        s["setup_completed"] = get_setup_state(conn)["setup_completed"]
+        s.setdefault("theme_layout", "mega-menu")
         s.setdefault("color_mode", "light")
-        return s
+        return _mask_settings(s)
     finally:
         conn.close()
 
@@ -1459,30 +1846,56 @@ def update_settings(body: SettingsUpdateIn, request: Request, admin=Depends(requ
                 f"Updated settings: {', '.join(updated_keys[:12])}{'...' if len(updated_keys) > 12 else ''}",
                 _req_ip(request),
             )
-        return get_settings_dict(conn)
+            invalidate_seo_cache()
+        s = get_settings_dict(conn)
+        s.setdefault("theme_layout", "mega-menu")
+        s.setdefault("color_mode", "light")
+        return _mask_settings(s)
     finally:
         conn.close()
+
+
+_BRANDING_MEDIA_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".gif": "image/gif",
+    ".mp4": "video/mp4",
+}
 
 
 @app.post("/api/v1/settings/logo")
 async def upload_logo(variant: str = Query("light", pattern="^(light|dark|favicon)$"), file: UploadFile = File(...), admin=Depends(require_admin)):
     content = await file.read()
+    if not content:
+        raise HTTPException(400, "Uploaded file is empty.")
     if len(content) > 2 * 1024 * 1024:
         raise HTTPException(400, "Asset must be smaller than 2 MB.")
-    ct = (file.content_type or "").lower()
+    ct = (file.content_type or "").split(";")[0].strip().lower()
     fn_ext = Path(file.filename or "").suffix.lower()
     ext_map = {
         "image/png": "png",
         "image/jpeg": "jpg",
+        "image/jpg": "jpg",
         "image/webp": "webp",
         "image/svg+xml": "svg",
         "image/x-icon": "ico",
         "image/vnd.microsoft.icon": "ico",
     }
-    ext = ext_map.get(ct)
-    if not ext and variant == "favicon" and fn_ext in {".ico", ".png", ".svg", ".webp"}:
-        ext = fn_ext.lstrip(".")
-    if not ext or (variant != "favicon" and ext not in {"png", "jpg", "webp", "svg"}):
+    fn_ext_map = {
+        ".png": "png",
+        ".jpg": "jpg",
+        ".jpeg": "jpg",
+        ".webp": "webp",
+        ".svg": "svg",
+        ".ico": "ico",
+    }
+    ext = ext_map.get(ct) or fn_ext_map.get(fn_ext)
+    allowed_exts = {"png", "jpg", "webp", "svg", "ico"} if variant == "favicon" else {"png", "jpg", "webp", "svg"}
+    if not ext or ext not in allowed_exts:
         raise HTTPException(400, "Supported formats: PNG, JPG, WEBP, SVG" + (", ICO" if variant == "favicon" else "") + ".")
     if ext == "png" and not content.startswith(b"\x89PNG"):
         raise HTTPException(400, "Invalid PNG file signature.")
@@ -1490,16 +1903,54 @@ async def upload_logo(variant: str = Query("light", pattern="^(light|dark|favico
         raise HTTPException(400, "Invalid JPEG file signature.")
     if ext == "webp" and not (len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP"):
         raise HTTPException(400, "Invalid WEBP file signature.")
+    if ext == "ico" and not (len(content) >= 6 and content[:4] == b"\x00\x00\x01\x00"):
+        raise HTTPException(400, "Invalid ICO file signature.")
+    if ext == "svg":
+        try:
+            svg_text = content.decode("utf-8")
+        except UnicodeDecodeError:
+            raise HTTPException(400, "Invalid SVG encoding (UTF-8 required).")
+        if not re.search(r"<svg\b", svg_text, re.IGNORECASE):
+            raise HTTPException(400, "Invalid SVG file: missing <svg> root element.")
+        if re.search(r"<\s*script\b", svg_text, re.IGNORECASE):
+            raise HTTPException(400, "SVG files containing <script> tags are not allowed.")
+        if re.search(r"\bon[a-z]+\s*=", svg_text, re.IGNORECASE):
+            raise HTTPException(400, "SVG files containing inline event handlers are not allowed.")
+        if re.search(r"javascript\s*:", svg_text, re.IGNORECASE):
+            raise HTTPException(400, "SVG files containing javascript: URIs are not allowed.")
+
     logo_dir = DATA_DIR / "logos"
     logo_dir.mkdir(parents=True, exist_ok=True)
-    fname = f"favicon.{ext}" if variant == "favicon" else f"logo-{variant}.{ext}"
-    (logo_dir / fname).write_bytes(content)
+    base_stem = "favicon" if variant == "favicon" else f"logo-{variant}"
+    fname = f"{base_stem}.{ext}"
+    dest = logo_dir / fname
+    tmp_dest = logo_dir / f".{fname}.{secrets.token_hex(6)}.tmp"
+    try:
+        tmp_dest.write_bytes(content)
+        os.replace(str(tmp_dest), str(dest))
+    except Exception:
+        try:
+            tmp_dest.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
+
+    for stale_ext in ("png", "jpg", "jpeg", "webp", "svg", "ico"):
+        if stale_ext != ext:
+            stale_path = logo_dir / f"{base_stem}.{stale_ext}"
+            if stale_path.is_file():
+                try:
+                    stale_path.unlink()
+                except Exception:
+                    pass
+
     url = f"/api/v1/branding/{fname}?v={int(datetime.datetime.now(datetime.timezone.utc).timestamp())}"
     conn = get_conn()
     try:
         key = "favicon_url" if variant == "favicon" else f"logo_{variant}_url"
         set_setting(conn, key, url)
         conn.commit()
+        invalidate_seo_cache()
         return {"ok": True, "url": url, "variant": variant}
     finally:
         conn.close()
@@ -1511,8 +1962,10 @@ def serve_branding_logo(filename: str):
     target = DATA_DIR / "logos" / safe
     if not target.is_file():
         raise HTTPException(404, "Logo not found.")
+    media_type = _BRANDING_MEDIA_TYPES.get(target.suffix.lower()) or mimetypes.guess_type(str(target))[0] or "application/octet-stream"
     return FileResponse(
         str(target),
+        media_type=media_type,
         headers={
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "sandbox",
@@ -2251,8 +2704,8 @@ def public_overview():
                 "meta_description": s.get("meta_description") or "",
                 "meta_keywords": s.get("meta_keywords") or "",
                 "og_image_url": s.get("og_image_url") or "",
-                "noc_email": s.get("noc_email") or "noc@yourmail.com",
-                "abuse_email": s.get("abuse_email") or "abuse@yourmail.com",
+                "noc_email": s.get("noc_email") or "",
+                "abuse_email": s.get("abuse_email") or "",
                 "theme_layout": s.get("theme_layout") or "mega-menu",
                 "color_mode": s.get("color_mode") or "light",
                 "logo_light_url": s.get("logo_light_url") or "/brand/openix-logo-light.svg",
@@ -2340,7 +2793,7 @@ def dashboard(range: str = Query("24h", pattern="^(24h|7d|30d|1y)$"), user=Depen
         top_members = all_top_candidates[:8]
 
         return {
-            "settings": _mask_settings(settings),
+            "settings": _mask_settings(settings) if role in ("admin", "superadmin") else _public_settings(settings),
             "kpis": {
                 "members_count": len(members),
                 "active_bgp_sessions": sum(1 for m in members if m["bgp_state"] == "Established"),
@@ -4353,10 +4806,21 @@ if FRONTEND_DIST.exists() and (FRONTEND_DIST / "index.html").exists():
 
     def _render_spa_html(request: Request, full_path: str = "") -> HTMLResponse:
         rendered = build_ssr_spa_html(_INDEX_HTML_CACHE, request, full_path)
+        clean_fp = full_path.strip("/")
+        setup_completed = False
+        conn = get_conn()
+        try:
+            setup_completed = bool(get_setup_state(conn)["setup_completed"])
+        finally:
+            conn.close()
+        if (not setup_completed) or clean_fp == "setup" or clean_fp.startswith("admin"):
+            cache_ctrl = "no-store"
+        else:
+            cache_ctrl = "public, max-age=15, stale-while-revalidate=60"
         return HTMLResponse(
             content=rendered,
             headers={
-                "Cache-Control": "public, max-age=15, stale-while-revalidate=60",
+                "Cache-Control": cache_ctrl,
                 "Vary": "Accept-Encoding",
             },
         )
