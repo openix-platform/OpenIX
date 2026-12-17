@@ -7,3 +7,4 @@ paramiko==3.5.0
 qrcode==8.0
 python-multipart==0.0.20
 reportlab==4.2.5
+pyhanko>=0.25.0

@@ -21,6 +21,18 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from database import DATA_DIR, get_conn, get_settings_dict, record_audit, set_setting
+from digital_signature_engine import (
+    _client_ip,
+    _insert_signature_record,
+    _make_signature_uid,
+    _utc_now_iso,
+    attach_digital_signature_routes,
+    build_annex_b_flowables,
+    ensure_digital_signature_schema,
+    has_operator_p12,
+    seal_pdf_with_operator_if_configured,
+    verify_pdf_signatures,
+)
 from notifier import emit_notification
 
 CONTRACT_VARIABLES = [
@@ -155,6 +167,7 @@ def ensure_contracts_schema() -> None:
         conn.commit()
     finally:
         conn.close()
+    ensure_digital_signature_schema()
 
 
 def _build_contract_vars(s: dict[str, Any], user_row: dict[str, Any], member_row: Optional[dict[str, Any]], asn: int) -> dict[str, str]:
@@ -326,6 +339,30 @@ def _register_oix_fonts() -> tuple[bool, set[str]]:
         return False, set(pdfmetrics.getRegisteredFontNames())
 
 
+def _load_signature_flowable_bytes(sig_bytes: Optional[bytes], max_w_mm: float = 42.0, max_h_mm: float = 17.0) -> tuple[Optional[Any], float]:
+    """Load an in-memory PNG signature preserving natural aspect ratio."""
+    if not sig_bytes:
+        return None, 0.0
+    try:
+        from reportlab.lib.units import mm
+        from reportlab.platypus import Image as RLImage
+
+        img = RLImage(io.BytesIO(sig_bytes), width=max_w_mm * mm, height=max_h_mm * mm, kind="proportional")
+        img.hAlign = "LEFT"
+        drawn_h = float(getattr(img, "drawHeight", 0.0) or 0.0)
+        if drawn_h <= 0.0:
+            iw = float(getattr(img, "imageWidth", 0.0) or 0.0)
+            ih = float(getattr(img, "imageHeight", 0.0) or 0.0)
+            if iw > 0 and ih > 0:
+                scale = min((max_w_mm * mm) / iw, (max_h_mm * mm) / ih)
+                drawn_h = ih * scale
+            else:
+                drawn_h = max_h_mm * mm
+        return img, drawn_h
+    except Exception:
+        return None, 0.0
+
+
 def _generate_agreement_pdf(
     s: dict[str, Any],
     variables: dict[str, str],
@@ -335,6 +372,7 @@ def _generate_agreement_pdf(
     style_mode: str = "theme",
     member_logo_url: str = "",
     member_signature_path: Optional[Path] = None,
+    annex_b_info: Optional[dict[str, Any]] = None,
 ) -> bytes:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
@@ -490,6 +528,13 @@ def _generate_agreement_pdf(
 
     op_sig_img, op_sig_h = _load_signature_flowable(_operator_signature_path(), max_w_mm=42.0, max_h_mm=17.0)
     mem_sig_img, mem_sig_h = _load_signature_flowable(member_signature_path, max_w_mm=42.0, max_h_mm=17.0)
+    if mem_sig_img is None and annex_b_info:
+        if annex_b_info.get("signature_png_bytes"):
+            mem_sig_img, mem_sig_h = _load_signature_flowable_bytes(annex_b_info.get("signature_png_bytes"), max_w_mm=42.0, max_h_mm=17.0)
+        elif str(annex_b_info.get("typed_signature") or "").strip():
+            st_typed_a3 = ParagraphStyle("OixTypedA3", parent=styles["Normal"], fontName=font_ital, fontSize=14, leading=18, textColor=dark)
+            mem_sig_img = Paragraph(f"<i>{_h.escape(str(annex_b_info['typed_signature']).strip())}</i>", st_typed_a3)
+            mem_sig_h = 20.0
     sig_row_h = max(op_sig_h, mem_sig_h)
 
     if sig_row_h > 0.0:
@@ -555,6 +600,17 @@ def _generate_agreement_pdf(
     t3 = Table(sig_rows, colWidths=[85 * mm, 85 * mm])
     t3.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 4)]))
     story.append(t3)
+
+    if annex_b_info:
+        story.extend(
+            build_annex_b_flowables(
+                annex_b_info,
+                font_reg=font_reg,
+                font_bold=font_bold,
+                font_ital=font_ital,
+                style_mode=style_mode,
+            )
+        )
 
     doc.build(story, onFirstPage=_on_page, onLaterPages=_on_page)
     return buf.getvalue()
@@ -993,7 +1049,9 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
             subs = [
                 dict(x)
                 for x in conn.execute(
-                    "SELECT id, asn, status, signed_pdf_filename, reviewer_note, approved_at, created_at FROM contract_submissions WHERE user_id=? ORDER BY id DESC",
+                    """SELECT id, asn, status, signed_pdf_filename, reviewer_note, approved_at, created_at,
+                              signing_method, legal_framework, signature_uid, document_sha256, digital_sig_meta_json
+                       FROM contract_submissions WHERE user_id=? ORDER BY id DESC""",
                     (uid,),
                 ).fetchall()
             ]
@@ -1011,6 +1069,10 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
                 "has_operator_signature": _operator_signature_path().is_file(),
                 "has_member_signature": has_mem_sig,
                 "member_signature_updated_at": _file_mtime_utc(mem_sig_path) if has_mem_sig else "",
+                "digital_signature_enabled": bool(s.get("digital_signature_enabled", True)),
+                "digital_signature_default_framework": str(s.get("digital_signature_default_framework") or "EU-eIDAS"),
+                "digital_signature_require_otp": bool(s.get("digital_signature_require_otp", False)),
+                "has_operator_p12": has_operator_p12(),
             }
         finally:
             conn.close()
@@ -1100,6 +1162,11 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
                 s.get("contract_pdf_style") or "theme",
                 member_logo_url=urow.get("company_logo_url") or "",
                 member_signature_path=mem_sig,
+            )
+            pdf_bytes = seal_pdf_with_operator_if_configured(
+                pdf_bytes,
+                s,
+                reason=f"{s.get('ixp_shortname') or 'OpenIX'} Interconnection Agreement (AS{asn})",
             )
             fname = f"{re.sub(r'[^A-Za-z0-9_-]+', '', s.get('ixp_shortname') or 'OpenIX')}-Agreement-AS{asn}.pdf"
             return StreamingResponse(
@@ -1213,18 +1280,79 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
             (contracts_dir / fname).write_bytes(content)
 
             s = get_settings_dict(conn)
+            verification = verify_pdf_signatures(content)
+            doc_sha256 = str(verification.get("document_sha256") or "")
+            is_external_pades = bool(verification.get("has_digital_signatures") and verification.get("all_intact"))
+            signing_method = "external_pades" if is_external_pades else "wet_pdf"
+            detected_fw = ""
+            sig_uid = ""
+            if is_external_pades:
+                sig_uid = _make_signature_uid()
+                for sig_item in verification.get("signatures") or []:
+                    tsp = sig_item.get("recognized_tsp") or {}
+                    if tsp.get("framework"):
+                        detected_fw = str(tsp["framework"])
+                        break
+                if not detected_fw:
+                    detected_fw = str(s.get("digital_signature_default_framework") or "EU-eIDAS")
+
+            sig_meta_payload = {
+                "signing_method": signing_method,
+                "legal_framework": detected_fw,
+                "signature_uid": sig_uid,
+                "pades_signed": is_external_pades,
+                "verification": verification,
+            }
+
             cur = conn.execute(
-                """INSERT INTO contract_submissions (user_id, asn, status, signed_pdf_filename, member_snapshot_json, ixp_snapshot_json)
-                   VALUES (?, ?, 'pending', ?, ?, ?)""",
+                """INSERT INTO contract_submissions (
+                       user_id, asn, status, signed_pdf_filename,
+                       member_snapshot_json, ixp_snapshot_json,
+                       signing_method, legal_framework, signature_uid, document_sha256, digital_sig_meta_json
+                   ) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     uid,
                     int(asn),
                     fname,
                     json.dumps({"email": urow["email"], "company_name": urow.get("company_name"), "legal_tax_id": urow.get("legal_tax_id")}),
                     json.dumps({"ixp_legal_name": s.get("ixp_legal_name"), "ixp_shortname": s.get("ixp_shortname")}),
+                    signing_method,
+                    detected_fw,
+                    sig_uid,
+                    doc_sha256,
+                    json.dumps(sig_meta_payload, ensure_ascii=False),
                 ),
             )
-            record_audit(conn, user.get("email", ""), user.get("role", "member"), "contract.submit", "contract", str(cur.lastrowid), f"Uploaded signed Interconnection Agreement for AS{asn}")
+            sub_id = int(cur.lastrowid)
+
+            if is_external_pades and sig_uid:
+                sigs = verification.get("signatures") or []
+                primary_sig = sigs[-1] if sigs else {}
+                _insert_signature_record(
+                    conn,
+                    signature_uid=sig_uid,
+                    submission_id=sub_id,
+                    user_id=uid,
+                    asn=int(asn),
+                    legal_framework=detected_fw,
+                    country_code=str(primary_sig.get("signer_country") or ""),
+                    signing_method="external_pades",
+                    signer_name=str(primary_sig.get("signer_cn") or urow.get("legal_signatory_name") or urow.get("full_name") or ""),
+                    signer_title=str(urow.get("legal_signatory_title") or "Authorized Signatory"),
+                    signer_email=str(urow.get("email") or primary_sig.get("signer_email") or ""),
+                    signer_org=str(primary_sig.get("signer_org") or urow.get("company_name") or f"AS{asn}"),
+                    signer_ip=_client_ip(request),
+                    signer_user_agent=(request.headers.get("user-agent") or "")[:240] if request else "",
+                    consent_accepted=True,
+                    otp_verified=False,
+                    document_sha256=doc_sha256,
+                    pades_signed=True,
+                    verification=verification,
+                    executed_at=_utc_now_iso(),
+                )
+
+            audit_suffix = f" [External PAdES Verified: {len(verification.get('signatures') or [])} sig(s), UID={sig_uid}]" if is_external_pades else ""
+            record_audit(conn, user.get("email", ""), user.get("role", "member"), "contract.submit", "contract", str(sub_id), f"Uploaded signed Interconnection Agreement for AS{asn}{audit_suffix}")
             conn.commit()
             try:
                 emit_notification(
@@ -1234,18 +1362,31 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
                     f"Signed Interconnection Agreement Received (AS{asn})",
                     (
                         f"1. Agreement Submission:\n"
-                        f"- Submission ID: #{cur.lastrowid}\n"
+                        f"- Submission ID: #{sub_id}\n"
                         f"- ASN: AS{asn}\n"
                         f"- Organization: {urow.get('company_name') or urow.get('full_name') or urow['email']}\n"
+                        f"- Signing Method: {'External Cryptographic PAdES / e-Signature (Verified Intact)' if is_external_pades else 'Signed PDF Upload'}\n"
+                        + (f"- Execution UID: {sig_uid}\n" if sig_uid else "")
+                        + f"- SHA-256: {doc_sha256}\n"
                         f"- Status: PENDING REVIEW\n\n"
                         f"Our NOC / Legal team has received your signed agreement and will review it promptly."
                     ),
-                    {"submission_id": cur.lastrowid, "asn": int(asn), "target_url": "/contracts"},
+                    {"submission_id": sub_id, "asn": int(asn), "signing_method": signing_method, "target_url": "/contracts"},
                     extra_recipients=[urow["email"]] if "@" in (urow.get("email") or "") else None,
                 )
             except Exception:
                 pass
-            return {"ok": True, "submission_id": cur.lastrowid, "status": "pending", "filename": fname}
+            return {
+                "ok": True,
+                "submission_id": sub_id,
+                "status": "pending",
+                "filename": fname,
+                "signing_method": signing_method,
+                "legal_framework": detected_fw,
+                "signature_uid": sig_uid,
+                "document_sha256": doc_sha256,
+                "digital_signature_verification": verification,
+            }
         finally:
             conn.close()
 
@@ -1472,6 +1613,11 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
             body_text,
             s.get("contract_pdf_style") or "theme",
             member_logo_url=ud.get("company_logo_url") or "",
+        )
+        pdf_bytes = seal_pdf_with_operator_if_configured(
+            pdf_bytes,
+            s,
+            reason=f"{s.get('ixp_shortname') or 'OpenIX'} Interconnection Agreement (AS{int(asn)})",
         )
         fname = f"{re.sub(r'[^A-Za-z0-9_-]+', '', s.get('ixp_shortname') or 'OpenIX')}-Agreement-AS{asn}.pdf"
         return pdf_bytes, fname, s, md
@@ -1714,5 +1860,14 @@ def build_contracts_router(require_user, require_admin) -> APIRouter:
             )
         finally:
             conn.close()
+
+    attach_digital_signature_routes(
+        r,
+        contracts_dir,
+        require_user,
+        require_admin,
+        _build_contract_vars,
+        _generate_agreement_pdf,
+    )
 
     return r

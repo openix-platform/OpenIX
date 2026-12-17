@@ -113,6 +113,8 @@ SECRET_SETTING_KEYS = {
     "ai_api_key",
     "ai_mcp_token",
     "seo_indexnow_key",
+    "digital_signature_p12_pass_enc",
+    "digital_signature_instance_pass_enc",
 }
 PRIVATE_ADMIN_SETTING_KEYS = SECRET_SETTING_KEYS | {
     "smtp_host",
