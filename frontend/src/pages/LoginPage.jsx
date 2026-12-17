@@ -25,10 +25,14 @@ export default function LoginPage({ onLogin, isAdminPortal = false }) {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    const oauthToken = params.get("oauth_token");
-    const oauthErr = params.get("oauth_error");
+    const hashParams = new URLSearchParams((window.location.hash || "").replace(/^#/, ""));
+    const oauthToken = hashParams.get("oauth_token") || params.get("oauth_token");
+    const oauthErr = hashParams.get("oauth_error") || params.get("oauth_error");
     if (oauthToken) {
       setAuthToken(oauthToken);
+      if (window.location.hash) {
+        window.history.replaceState(null, "", "/login");
+      }
       toast({
         icon: "success",
         title: isTr ? "PeeringDB ile Giriş Yapıldı" : "Signed In via PeeringDB",
