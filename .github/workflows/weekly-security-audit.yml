@@ -1,0 +1,86 @@
+name: "Weekly Cybersecurity & CVE Audit"
+
+on:
+  schedule:
+    - cron: "0 2 * * 0"
+  push:
+    branches: ["main"]
+    paths:
+      - "backend/**"
+      - "frontend/package.json"
+      - ".github/workflows/weekly-security-audit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  backend-cve-and-sast:
+    name: Backend CVE (pip-audit) & SAST (Bandit)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install security scanners
+        run: python -m pip install --upgrade pip pip-audit bandit
+
+      - name: Run pip-audit CVE scan on backend/requirements.txt
+        run: |
+          pip-audit -r backend/requirements.txt --format json --output pip-audit-report.json || true
+          pip-audit -r backend/requirements.txt
+
+      - name: Run Bandit SAST scan (Backend + 24 Virtual POS Adapters)
+        run: |
+          bandit -r backend/ -ll -f json -o bandit-report.json || true
+          # Fail on High-severity security issues (B501/B507 are intentional private-VLAN MikroTik self-signed connectors, still recorded in bandit-report.json)
+          bandit -r backend/ -lll --skip B501,B507
+
+      - name: Upload Backend Security Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-security-audit-reports
+          path: |
+            pip-audit-report.json
+            bandit-report.json
+          retention-days: 30
+
+  frontend-cve-audit:
+    name: Frontend Dependency CVE Audit (npm audit)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies and run npm audit
+        run: |
+          npm install --package-lock-only
+          npm audit --audit-level=high --json > npm-audit-report.json || true
+          npm audit --audit-level=high
+
+      - name: Upload Frontend Security Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-security-audit-report
+          path: frontend/npm-audit-report.json
+          retention-days: 30

@@ -195,12 +195,15 @@ app = FastAPI(
 )
 
 app.add_middleware(GZipMiddleware, minimum_size=512, compresslevel=6)
+_raw_cors = os.environ.get("OPENIX_CORS_ORIGINS", "").strip()
+_cors_origins = [o.strip() for o in _raw_cors.split(",") if o.strip()] if _raw_cors else ["*"]
+_cors_allow_creds = _cors_origins != ["*"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_cors_origins,
+    allow_credentials=_cors_allow_creds,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Requested-With", "X-OpenIX-Tenant"],
 )
 
 
@@ -1793,7 +1796,7 @@ async def peeringdb_oauth_callback(request: Request, code: str = "", state: str 
 
         emit_notification(conn, "security", "info", "PeeringDB OAuth Login", f"{email} signed in via PeeringDB (ASNs: {asns}).")
         token = _issue_token(u)
-        return RedirectResponse(url=f"/login?oauth_token={token}")
+        return RedirectResponse(url=f"/login#oauth_token={token}")
     except Exception as exc:
         return RedirectResponse(url=f"/login?oauth_error={urllib.parse.quote(str(exc)[:120])}")
     finally:

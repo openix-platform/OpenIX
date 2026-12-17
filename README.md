@@ -16,6 +16,7 @@
   <img src="https://img.shields.io/badge/Virtual%20POS-24%20Gateways%20%C2%B7%204%20Continents-635bff?style=for-the-badge" alt="24 Virtual POS Gateways across 4 Continents" />
   <img src="https://img.shields.io/badge/Languages-30%20European-10b981?style=for-the-badge" alt="30 European Languages" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-4f46e5?style=for-the-badge" alt="MCP JSON-RPC 2.0" />
+  <a href="docs/SECURITY_AUDIT_REPORT.md"><img src="https://img.shields.io/badge/Security%20Audit-0%20CVEs%20%C2%B7%20Weekly%20CI-16a34a?style=for-the-badge" alt="Cybersecurity Audit Report — 0 CVEs" /></a>
   <img src="https://img.shields.io/badge/Agentic-4%2F4%20ARD%20%2B%20llms.txt-0d9488?style=for-the-badge" alt="4/4 Agentic Discovery" />
 </p>
 
@@ -25,6 +26,7 @@
   <a href="#openix-vs-legacy-ixp-manager--feature-comparison">IXP Manager Comparison</a> •
   <a href="#visual-walkthrough-light--dark-mode">Screenshots (65)</a> •
   <a href="#migrating-from-legacy-ixp-manager">Migrate from IXP Manager</a> •
+  <a href="docs/SECURITY_AUDIT_REPORT.md">Cybersecurity Report</a> •
   <a href="docs/INSTALLATION.md">Documentation</a>
 </p>
 
