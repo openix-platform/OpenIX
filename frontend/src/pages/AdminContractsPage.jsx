@@ -1,16 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Award,
   Building2,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
+  Copy,
   Eye,
+  FileKey2,
   FileSignature,
   FileText,
+  Fingerprint,
+  KeyRound,
   Loader2,
+  Lock,
   Plus,
   RefreshCw,
   Save,
+  Scale,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -22,6 +33,7 @@ import { apiGet, apiSend, getAuthToken } from "../lib/api";
 import { useAlerts } from "../lib/alerts";
 import { useI18n } from "../lib/i18n";
 import PaginationBar from "../components/PaginationBar";
+import PasswordInput from "../components/PasswordInput";
 
 const IXP_FIELD_LABELS = {
   ixp_legal_name: "Exchange Legal Name",
@@ -47,6 +59,124 @@ const STATUS_BADGE = {
     Icon: XCircle,
   },
 };
+
+const FRAMEWORK_OPTIONS = [
+  { id: "EU-eIDAS", label: "EU eIDAS (Regulation (EU) No 910/2014)" },
+  { id: "TR-5070", label: "Türkiye e-İmza (Law No. 5070 / TBK)" },
+  { id: "INTL-UNCITRAL", label: "International (UNCITRAL Model Law)" },
+];
+
+function safeParseJson(val) {
+  if (!val) return {};
+  if (typeof val === "object") return val;
+  try {
+    const parsed = JSON.parse(val);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function normalizeCertInfo(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const subjectCn = raw.subject_cn || raw.signer_cn || raw.cn || raw.common_name || "";
+  const subjectOrg = raw.subject_org || raw.signer_org || raw.organization || raw.org || "";
+  const issuerCn = raw.issuer_cn || raw.issuer || raw.issuer_name || "";
+  const serialHex = raw.serial_hex || raw.serial_number || raw.serial || "";
+  const notBefore = raw.not_before || raw.valid_from || "";
+  const notAfter = raw.not_after || raw.valid_until || raw.valid_to || raw.expires_at || "";
+  const recognizedTsp = raw.recognized_tsp || raw.tsp_name || "";
+  const updatedAt = raw.updated_at || raw.uploaded_at || "";
+  if (!subjectCn && !issuerCn && !serialHex && !subjectOrg) return null;
+  return {
+    subjectCn,
+    subjectOrg,
+    issuerCn,
+    serialHex,
+    notBefore,
+    notAfter,
+    recognizedTsp,
+    updatedAt,
+  };
+}
+
+function formatFrameworkBadge(code) {
+  const norm = String(code || "").toUpperCase();
+  if (norm.includes("EIDAS") || norm === "EU") {
+    return { label: "EU eIDAS", cls: "border-indigo-200 bg-indigo-50 text-indigo-700" };
+  }
+  if (norm.includes("5070") || norm === "TR") {
+    return { label: "TR 5070", cls: "border-sky-200 bg-sky-50 text-sky-700" };
+  }
+  if (norm.includes("UNCITRAL") || norm.includes("INTL")) {
+    return { label: "UNCITRAL", cls: "border-slate-200 bg-slate-100 text-slate-700" };
+  }
+  if (norm) {
+    return { label: code, cls: "border-slate-200 bg-slate-100 text-slate-700" };
+  }
+  return null;
+}
+
+function extractAdminSubmissionSigMeta(sub) {
+  const extra = {
+    ...safeParseJson(sub?.digital_sig_meta_json),
+    ...safeParseJson(sub?.signature_meta_json),
+    ...safeParseJson(sub?.digital_signature_json),
+    ...safeParseJson(sub?.verification_json),
+    ...(sub?.signature_meta && typeof sub.signature_meta === "object" ? sub.signature_meta : {}),
+    ...(sub?.verification && typeof sub.verification === "object" ? sub.verification : {}),
+  };
+  const firstSig = Array.isArray(extra.signatures) && extra.signatures.length > 0 ? extra.signatures[0] : {};
+  const signatureUid = sub?.signature_uid || extra.signature_uid || "";
+  const legalFramework = sub?.legal_framework || extra.legal_framework || "";
+  const sha256 = sub?.document_sha256 || sub?.sha256 || extra.document_sha256 || extra.sha256 || "";
+  const method = String(sub?.signature_method || sub?.signing_method || extra.signature_method || "").toLowerCase();
+  const padesIntact = Boolean(
+    sub?.pades_signed ||
+      sub?.pades_intact ||
+      extra.pades_signed ||
+      extra.all_intact ||
+      (extra.has_digital_signatures && extra.all_intact !== false)
+  );
+  const tampered = Boolean(
+    (extra.has_digital_signatures && extra.all_intact === false) || sub?.pades_intact === false
+  );
+  const signerCn =
+    sub?.signer_cn ||
+    sub?.cert_subject_cn ||
+    sub?.signer_name ||
+    extra.signer_cn ||
+    extra.signer_name ||
+    firstSig.signer_cn ||
+    "";
+  const issuerCn =
+    sub?.issuer_cn || sub?.cert_issuer_cn || extra.issuer_cn || firstSig.issuer_cn || "";
+  const recognizedTsp =
+    sub?.recognized_tsp || extra.recognized_tsp || firstSig.recognized_tsp || "";
+  const assuranceLevel =
+    sub?.assurance_level || extra.assurance_level || firstSig.assurance_level || "";
+
+  const isExternalQes =
+    Boolean(recognizedTsp) ||
+    method.includes("p12") ||
+    method.includes("external") ||
+    method.includes("qes") ||
+    String(assuranceLevel).toUpperCase().includes("QES");
+
+  return {
+    signatureUid,
+    legalFramework,
+    sha256,
+    method,
+    padesIntact,
+    tampered,
+    signerCn,
+    issuerCn,
+    recognizedTsp,
+    assuranceLevel,
+    isExternalQes,
+  };
+}
 
 export default function AdminContractsPage() {
   const { swal, toast } = useAlerts();
@@ -82,11 +212,45 @@ export default function AdminContractsPage() {
   const [uploadingSig, setUploadingSig] = useState(false);
   const sigInputRef = useRef(null);
 
+  // Digital Signature & PKI Studio state
+  const [dsConfig, setDsConfig] = useState({
+    digital_signature_enabled: true,
+    digital_signature_default_framework: "EU-eIDAS",
+    digital_signature_require_otp: false,
+    digital_signature_seal_pdfs: true,
+    digital_signature_tsa_url: "",
+  });
+  const [dsSaving, setDsSaving] = useState(false);
+  const [hasOpP12, setHasOpP12] = useState(false);
+  const [opP12Info, setOpP12Info] = useState(null);
+  const [p12File, setP12File] = useState(null);
+  const [p12Passphrase, setP12Passphrase] = useState("");
+  const [p12Busy, setP12Busy] = useState(false);
+  const opP12InputRef = useRef(null);
+
+  // Expandable SHA-256 rows + copy feedback
+  const [expandedShaIds, setExpandedShaIds] = useState({});
+  const [copiedKey, setCopiedKey] = useState("");
+
   // Reject note modal state
   const [rejectTarget, setRejectTarget] = useState(null);
   const [rejectNote, setRejectNote] = useState("");
 
   const bodyRef = useRef(null);
+
+  const copyText = useCallback(
+    async (text, key) => {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        setCopiedKey(key);
+        setTimeout(() => setCopiedKey((prev) => (prev === key ? "" : prev)), 1800);
+      } catch {
+        toast({ icon: "info", title: "Copy Value", text });
+      }
+    },
+    [toast]
+  );
 
   const loadOpSignaturePreview = useCallback(async (exists) => {
     if (!exists) {
@@ -122,14 +286,52 @@ export default function AdminContractsPage() {
     };
   }, []);
 
+  const applyDsConfigResponse = useCallback((dsRes) => {
+    if (!dsRes || typeof dsRes !== "object") return;
+    const src = dsRes.config && typeof dsRes.config === "object" ? dsRes.config : dsRes;
+    setDsConfig((prev) => ({
+      digital_signature_enabled:
+        src.digital_signature_enabled !== undefined ? Boolean(src.digital_signature_enabled) : prev.digital_signature_enabled,
+      digital_signature_default_framework:
+        src.digital_signature_default_framework || prev.digital_signature_default_framework,
+      digital_signature_require_otp:
+        src.digital_signature_require_otp !== undefined
+          ? Boolean(src.digital_signature_require_otp)
+          : prev.digital_signature_require_otp,
+      digital_signature_seal_pdfs:
+        src.digital_signature_seal_pdfs !== undefined
+          ? Boolean(src.digital_signature_seal_pdfs)
+          : prev.digital_signature_seal_pdfs,
+      digital_signature_tsa_url:
+        src.digital_signature_tsa_url !== undefined ? String(src.digital_signature_tsa_url || "") : prev.digital_signature_tsa_url,
+    }));
+
+    const certRaw = dsRes.operator_p12_info || dsRes.operator_p12 || dsRes.cert_info || src.operator_p12_info || null;
+    const parsedCert = normalizeCertInfo(certRaw);
+    const hasCert =
+      dsRes.has_operator_p12 !== undefined
+        ? Boolean(dsRes.has_operator_p12)
+        : dsRes.operator_p12_configured !== undefined
+        ? Boolean(dsRes.operator_p12_configured)
+        : Boolean(parsedCert);
+    setHasOpP12(hasCert);
+    setOpP12Info(hasCert ? parsedCert : null);
+  }, []);
+
   const loadAll = useCallback(
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const [cfgRes, subRes] = await Promise.all([
+        const [cfgSettled, subSettled, dsSettled] = await Promise.allSettled([
           apiGet("/admin/contracts/config"),
           apiGet("/admin/contracts/submissions"),
+          apiGet("/admin/contracts/digital-signature/config"),
         ]);
+
+        if (cfgSettled.status === "rejected") throw cfgSettled.reason;
+        const cfgRes = cfgSettled.value;
+        const subRes = subSettled.status === "fulfilled" ? subSettled.value : { submissions: [] };
+
         if (cfgRes?.config) {
           setConfig((prev) => ({ ...prev, ...cfgRes.config }));
         }
@@ -140,13 +342,17 @@ export default function AdminContractsPage() {
         setHasOpSig(sigExists);
         setOpSigUpdatedAt(cfgRes?.operator_signature_updated_at || "");
         loadOpSignaturePreview(sigExists);
+
+        if (dsSettled.status === "fulfilled" && dsSettled.value) {
+          applyDsConfigResponse(dsSettled.value);
+        }
       } catch (err) {
         toast({ icon: "error", title: "Load Failed", text: err.message });
       } finally {
         setLoading(false);
       }
     },
-    [toast, loadOpSignaturePreview]
+    [toast, loadOpSignaturePreview, applyDsConfigResponse]
   );
 
   const handleUploadOpSignature = async (e) => {
@@ -200,6 +406,122 @@ export default function AdminContractsPage() {
       swal({ icon: "error", title: "Remove Failed", text: err.message });
     } finally {
       setUploadingSig(false);
+    }
+  };
+
+  // Digital Signature & PKI Studio handlers
+  const updateDsField = (key, value) => {
+    setDsConfig((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleSaveDsConfig = async (e) => {
+    if (e) e.preventDefault();
+    setDsSaving(true);
+    try {
+      const res = await apiSend("/admin/contracts/digital-signature/config", "PUT", {
+        digital_signature_enabled: Boolean(dsConfig.digital_signature_enabled),
+        digital_signature_default_framework: dsConfig.digital_signature_default_framework,
+        digital_signature_require_otp: Boolean(dsConfig.digital_signature_require_otp),
+        digital_signature_seal_pdfs: Boolean(dsConfig.digital_signature_seal_pdfs),
+        digital_signature_tsa_url: (dsConfig.digital_signature_tsa_url || "").trim(),
+      });
+      if (res) applyDsConfigResponse(res);
+      toast({
+        icon: "success",
+        title: "Digital Signature Settings Saved",
+        text: "EU eIDAS / Türkiye 5070 signing policy, OTP rules, and PAdES sealing settings updated.",
+      });
+      await loadAll(true);
+    } catch (err) {
+      swal({ icon: "error", title: "Save Failed", text: err.message });
+    } finally {
+      setDsSaving(false);
+    }
+  };
+
+  const handleOpP12FileChange = (e) => {
+    const file = e.target.files?.[0] || null;
+    if (!file) {
+      setP12File(null);
+      return;
+    }
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith(".p12") && !lower.endsWith(".pfx")) {
+      toast({ icon: "warning", title: "Invalid Certificate File", text: "Select a valid .p12 or .pfx PKCS#12 file." });
+      e.target.value = "";
+      setP12File(null);
+      return;
+    }
+    setP12File(file);
+  };
+
+  const handleUploadOpP12 = async (e) => {
+    e.preventDefault();
+    if (!p12File) {
+      toast({ icon: "warning", title: "No Certificate Selected", text: "Choose your Exchange Operator .p12 or .pfx file first." });
+      return;
+    }
+    setP12Busy(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", p12File);
+      fd.append("passphrase", p12Passphrase);
+      const token = getAuthToken();
+      const res = await fetch("/api/v1/admin/contracts/digital-signature/operator-p12", {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: fd,
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.detail || `Certificate upload failed (HTTP ${res.status})`);
+
+      setP12File(null);
+      setP12Passphrase("");
+      if (opP12InputRef.current) opP12InputRef.current.value = "";
+
+      const parsed = normalizeCertInfo(body?.cert_info || body?.operator_p12_info || body?.operator_p12);
+      if (parsed) {
+        setHasOpP12(true);
+        setOpP12Info(parsed);
+      }
+
+      toast({
+        icon: "success",
+        title: "Operator X.509 Certificate Configured",
+        text: "Your corporate PKCS#12 certificate is now active for PAdES PDF sealing.",
+      });
+      await loadAll(true);
+    } catch (err) {
+      swal({ icon: "error", title: "Certificate Upload Failed", text: err.message });
+    } finally {
+      setP12Busy(false);
+    }
+  };
+
+  const handleDeleteOpP12 = async () => {
+    const ok = await swal({
+      icon: "warning",
+      title: "Remove Corporate X.509 Certificate?",
+      text: "PAdES PDF sealing will fall back to your private instance-local auto-generated sealing certificate until a new corporate .p12 is uploaded.",
+      confirmText: "Remove Certificate",
+      cancelText: "Cancel",
+    });
+    if (!ok) return;
+    setP12Busy(true);
+    try {
+      await apiSend("/admin/contracts/digital-signature/operator-p12", "DELETE");
+      setHasOpP12(false);
+      setOpP12Info(null);
+      toast({
+        icon: "success",
+        title: "Corporate Certificate Removed",
+        text: "Instance-local sealing certificate will be used for PAdES sealing.",
+      });
+      await loadAll(true);
+    } catch (err) {
+      swal({ icon: "error", title: "Remove Failed", text: err.message });
+    } finally {
+      setP12Busy(false);
     }
   };
 
@@ -350,16 +672,24 @@ export default function AdminContractsPage() {
     const byStatus = statusFilter === "all" ? submissions : submissions.filter((s) => s.status === statusFilter);
     const ql = subSearch.trim().toLowerCase();
     if (!ql) return byStatus;
-    return byStatus.filter((sub) =>
-      String(sub.company_name || "").toLowerCase().includes(ql) ||
-      String(sub.full_name || "").toLowerCase().includes(ql) ||
-      String(sub.email || "").toLowerCase().includes(ql) ||
-      `as${sub.asn || ""}`.includes(ql) ||
-      String(sub.asn || "").includes(ql) ||
-      String(sub.status || "").toLowerCase().includes(ql) ||
-      String(sub.reviewer_note || "").toLowerCase().includes(ql) ||
-      String(sub.id || "").includes(ql)
-    );
+    return byStatus.filter((sub) => {
+      const sigMeta = extractAdminSubmissionSigMeta(sub);
+      return (
+        String(sub.company_name || "").toLowerCase().includes(ql) ||
+        String(sub.full_name || "").toLowerCase().includes(ql) ||
+        String(sub.email || "").toLowerCase().includes(ql) ||
+        `as${sub.asn || ""}`.includes(ql) ||
+        String(sub.asn || "").includes(ql) ||
+        String(sub.status || "").toLowerCase().includes(ql) ||
+        String(sub.reviewer_note || "").toLowerCase().includes(ql) ||
+        String(sub.id || "").includes(ql) ||
+        String(sigMeta.signatureUid || "").toLowerCase().includes(ql) ||
+        String(sigMeta.legalFramework || "").toLowerCase().includes(ql) ||
+        String(sigMeta.signerCn || "").toLowerCase().includes(ql) ||
+        String(sigMeta.issuerCn || "").toLowerCase().includes(ql) ||
+        String(sigMeta.sha256 || "").toLowerCase().includes(ql)
+      );
+    });
   }, [submissions, statusFilter, subSearch]);
 
   const pagedSubmissions = useMemo(() => {
@@ -372,12 +702,15 @@ export default function AdminContractsPage() {
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <FileSignature className="h-5 w-5 text-emerald-600 shrink-0" />
             <h1 className="text-xl font-bold text-slate-900">Interconnection Agreements &amp; Contract Studio</h1>
+            <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700">
+              <Scale className="h-3 w-3" /> EU eIDAS &amp; TR 5070 PKI
+            </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Configure mandatory signing rules, legal entity details, dynamic PDF templates, and review member-signed contracts.
+            Configure mandatory signing rules, legal entity details, dynamic PDF templates, cryptographic PAdES PKI settings, and review member-signed contracts.
           </p>
         </div>
 
@@ -444,7 +777,7 @@ export default function AdminContractsPage() {
                   </h2>
                 </div>
                 <p className="text-slate-500 leading-relaxed">
-                  When enabled, members must download, sign, and upload an approved Interconnection Agreement before their peering port is activated on the shared fabric.
+                  When enabled, members must sign or upload an approved Interconnection Agreement before their peering port is activated on the shared fabric.
                 </p>
               </div>
               <button
@@ -657,7 +990,7 @@ export default function AdminContractsPage() {
 
             <div className="flex flex-wrap items-center gap-3 shrink-0">
               {hasOpSig && opSigPreviewUrl && (
-                <div className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 shadow-sm" style={{ backgroundColor: "#ffffff" }}>
+                <div className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 shadow-sm logo-preview-light" style={{ backgroundColor: "#ffffff" }}>
                   <img
                     src={opSigPreviewUrl}
                     alt="Operator Signature"
@@ -799,6 +1132,313 @@ export default function AdminContractsPage() {
         </div>
       </form>
 
+      {/* ================= EU eIDAS & TÜRKİYE 5070 DIGITAL SIGNATURE & PKI STUDIO ================= */}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="h-9 w-9 rounded-lg border border-indigo-200 bg-indigo-50 flex items-center justify-center text-indigo-600 shrink-0">
+              <Fingerprint className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-bold text-sm text-slate-900">
+                  EU eIDAS &amp; Türkiye 5070 Digital Signature &amp; PKI Studio
+                </h2>
+                {dsConfig.digital_signature_enabled ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                    <ShieldCheck className="h-3 w-3" /> Active
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                    Disabled
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Configure cryptographic ISO 32000-2 PAdES PDF sealing, EU eIDAS / Türkiye Law No. 5070 defaults, Email OTP requirements, RFC 3161 TSA timestamping, and your Exchange Operator X.509 signing certificate.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleSaveDsConfig}
+            disabled={dsSaving || loading}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 shrink-0"
+          >
+            {dsSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+            {dsSaving ? "Saving..." : "Save Digital Signature Settings"}
+          </button>
+        </div>
+
+        {/* 3 Toggle Switchers */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          {[
+            {
+              key: "digital_signature_enabled",
+              title: "Enable Digital Signing",
+              desc: "Allow members to execute agreements via EU eIDAS / TR 5070 browser e-sign & PKCS#12 .p12 signing.",
+              Icon: ShieldCheck,
+              iconColor: "text-emerald-600",
+            },
+            {
+              key: "digital_signature_seal_pdfs",
+              title: "Cryptographic PAdES PDF Sealing",
+              desc: "Embed ISO 32000-2 CMS/PKCS#7 PAdES seals with SHA-256 tamper detection on signed PDFs.",
+              Icon: Lock,
+              iconColor: "text-indigo-600",
+            },
+            {
+              key: "digital_signature_require_otp",
+              title: "Require Email OTP for Browser E-Sign",
+              desc: "Mandate a 6-digit email verification code before accepting drawn or typed browser signatures.",
+              Icon: KeyRound,
+              iconColor: "text-sky-600",
+            },
+          ].map(({ key, title, desc, Icon, iconColor }) => {
+            const checked = Boolean(dsConfig[key]);
+            return (
+              <div
+                key={key}
+                className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col justify-between gap-3"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <Icon className={`h-4 w-4 ${iconColor} shrink-0 mt-0.5`} />
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 leading-snug">{title}</div>
+                      <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">{desc}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={checked}
+                    onClick={() => updateDsField(key, !checked)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none ${
+                      checked ? "bg-emerald-600" : "bg-slate-300"
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                        checked ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+                <div className="text-[10px] font-bold uppercase tracking-wider">
+                  <span className={checked ? "text-emerald-700" : "text-slate-500"}>
+                    {checked ? "ENABLED" : "DISABLED"}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Default Framework & RFC 3161 TSA URL */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-1">
+            <label htmlFor="ds-default-framework" className="block font-semibold text-slate-700">
+              Default Legal Framework
+            </label>
+            <select
+              id="ds-default-framework"
+              value={dsConfig.digital_signature_default_framework}
+              onChange={(e) => updateDsField("digital_signature_default_framework", e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 focus:border-sky-500 focus:outline-none"
+            >
+              {FRAMEWORK_OPTIONS.map((fw) => (
+                <option key={fw.id} value={fw.id}>
+                  {fw.label}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-slate-500">
+              Pre-selected jurisdiction framework in the Member Contracts Portal.
+            </p>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="ds-tsa-url" className="block font-semibold text-slate-700">
+              Optional RFC 3161 Timestamp Authority (TSA) URL
+            </label>
+            <input
+              id="ds-tsa-url"
+              type="url"
+              value={dsConfig.digital_signature_tsa_url}
+              onChange={(e) => updateDsField("digital_signature_tsa_url", e.target.value)}
+              placeholder="e.g. https://freetsa.org/tsr or DigiCert / Kamu SM TSA endpoint"
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-sky-500 focus:outline-none"
+              data-no-translate="1"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>Attaches trusted RFC 3161 cryptographic timestamps to sealed PDFs when reachable.</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => updateDsField("digital_signature_tsa_url", "https://freetsa.org/tsr")}
+                  className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-mono text-slate-600 hover:border-sky-300 hover:text-sky-700"
+                >
+                  FreeTSA
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateDsField("digital_signature_tsa_url", "http://timestamp.digicert.com")}
+                  className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-mono text-slate-600 hover:border-sky-300 hover:text-sky-700"
+                >
+                  DigiCert
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Exchange Operator X.509 Signing Certificate (.p12 / .pfx) Panel */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <FileKey2 className="h-4 w-4 text-indigo-600 shrink-0" />
+                <h3 className="font-bold text-slate-900">
+                  Exchange Operator X.509 Signing Certificate (<span className="font-mono">.p12</span> / <span className="font-mono">.pfx</span>)
+                </h3>
+                {hasOpP12 ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                    <CheckCircle2 className="h-3 w-3" /> Corporate X.509 Active
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
+                    Instance-Local Fallback Cert
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Zero bundled certificates — OpenIX ships with no embedded private keys. Upload your Exchange&apos;s own corporate QTSP, BTK ESHS, or enterprise PKCS#12 certificate to seal agreements under your organization&apos;s PKI identity. If no corporate <span className="font-mono">.p12</span> is uploaded, PAdES sealing automatically falls back to a private instance-local sealing certificate generated on your own volume.
+              </p>
+            </div>
+
+            {hasOpP12 && (
+              <button
+                type="button"
+                onClick={handleDeleteOpP12}
+                disabled={p12Busy}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-[11px] font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50 shrink-0"
+              >
+                {p12Busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                Remove Certificate
+              </button>
+            )}
+          </div>
+
+          {/* Parsed Corporate Certificate Details */}
+          {hasOpP12 && opP12Info && (
+            <div className="rounded-xl border border-emerald-200 bg-white p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0" />
+                  <span className="font-bold text-slate-900 truncate" data-no-translate="1">
+                    {opP12Info.subjectCn || "Configured Exchange X.509 Certificate"}
+                  </span>
+                </div>
+                {opP12Info.recognizedTsp ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                    <Award className="h-3 w-3" /> Recognized QTSP / BTK: {opP12Info.recognizedTsp}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                    Corporate / Private CA
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[11px]">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Subject Organization</div>
+                  <div className="font-semibold text-slate-800 truncate mt-0.5" data-no-translate="1">
+                    {opP12Info.subjectOrg || "—"}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Issuer CA</div>
+                  <div className="font-mono text-slate-800 truncate mt-0.5" title={opP12Info.issuerCn} data-no-translate="1">
+                    {opP12Info.issuerCn || "—"}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Serial Number</div>
+                  <div className="font-mono text-slate-800 truncate mt-0.5" title={opP12Info.serialHex} data-no-translate="1">
+                    {opP12Info.serialHex || "—"}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Validity Window</div>
+                  <div className="font-mono text-slate-800 truncate mt-0.5" data-no-translate="1">
+                    {opP12Info.notBefore || "—"} → {opP12Info.notAfter || "—"}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Upload / Replace Operator .p12 Form */}
+          <form onSubmit={handleUploadOpP12} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+            <div className="md:col-span-5 space-y-1">
+              <label htmlFor="op-p12-file" className="block text-[11px] font-semibold text-slate-700">
+                PKCS#12 Certificate File (<span className="font-mono">.p12</span> / <span className="font-mono">.pfx</span>)
+              </label>
+              <input
+                ref={opP12InputRef}
+                id="op-p12-file"
+                type="file"
+                accept=".p12,.pfx,application/x-pkcs12"
+                onChange={handleOpP12FileChange}
+                disabled={p12Busy}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 file:mr-2.5 file:rounded-md file:border-0 file:bg-slate-100 file:px-2.5 file:py-1 file:text-[11px] file:font-semibold file:text-slate-700 hover:file:bg-slate-200"
+              />
+            </div>
+
+            <div className="md:col-span-4 space-y-1">
+              <label htmlFor="op-p12-pass" className="block text-[11px] font-semibold text-slate-700">
+                Certificate Passphrase
+              </label>
+              <PasswordInput
+                id="op-p12-pass"
+                value={p12Passphrase}
+                onChange={(e) => setP12Passphrase(e.target.value)}
+                placeholder="Enter .p12 passphrase"
+                autoComplete="new-password"
+                disabled={p12Busy}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="md:col-span-3">
+              <button
+                type="submit"
+                disabled={p12Busy || !p12File}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {p12Busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                {hasOpP12 ? "Replace .p12 Cert" : "Upload .p12 Cert"}
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <div className="flex justify-end pt-1">
+          <button
+            type="button"
+            onClick={handleSaveDsConfig}
+            disabled={dsSaving || loading}
+            className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+          >
+            {dsSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+            {dsSaving ? "Saving Digital Signature Settings..." : "Save Digital Signature Settings"}
+          </button>
+        </div>
+      </div>
+
       {/* Submissions Review Queue */}
       <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
         <div className="border-b border-slate-200 bg-slate-50 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -848,7 +1488,7 @@ export default function AdminContractsPage() {
               onPageSizeChange={setSubPageSize}
               search={subSearch}
               onSearchChange={setSubSearch}
-              searchPlaceholder="Search member, email, or ASN..."
+              searchPlaceholder="Search member, ASN, signer CN, signature UID, or SHA-256..."
             />
           </div>
         )}
@@ -869,11 +1509,12 @@ export default function AdminContractsPage() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[780px]">
+            <table className="w-full text-left border-collapse min-w-[960px]">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                   <th className="px-4 py-3">Member / Organization</th>
                   <th className="px-4 py-3">ASN</th>
+                  <th className="px-4 py-3">Digital Signature &amp; PKI</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3">Uploaded At</th>
                   <th className="px-4 py-3 text-right">Review Actions</th>
@@ -884,9 +1525,13 @@ export default function AdminContractsPage() {
                   const badge = STATUS_BADGE[sub.status] || STATUS_BADGE.pending;
                   const BadgeIcon = badge.Icon;
                   const isBusy = busySubId === sub.id;
+                  const sigMeta = extractAdminSubmissionSigMeta(sub);
+                  const fwBadge = formatFrameworkBadge(sigMeta.legalFramework);
+                  const isShaExpanded = Boolean(expandedShaIds[sub.id]);
+
                   return (
-                    <tr key={sub.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="px-4 py-3 max-w-[240px]">
+                    <tr key={sub.id} className="hover:bg-slate-50/70 transition-colors align-top">
+                      <td className="px-4 py-3 max-w-[220px]">
                         <div className="font-bold text-slate-900 truncate">
                           {sub.company_name || sub.full_name || `User #${sub.user_id}`}
                         </div>
@@ -907,6 +1552,109 @@ export default function AdminContractsPage() {
                         </div>
                       </td>
 
+                      <td className="px-4 py-3 max-w-[300px] space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {sigMeta.padesIntact ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                              <ShieldCheck className="h-3 w-3" />
+                              {sigMeta.isExternalQes ? "External QES / 5070" : "PAdES Intact"}
+                            </span>
+                          ) : sigMeta.tampered ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-700">
+                              <ShieldAlert className="h-3 w-3" /> Integrity Warning
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                              Wet-Ink PDF
+                            </span>
+                          )}
+
+                          {fwBadge && (
+                            <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${fwBadge.cls}`}>
+                              {fwBadge.label}
+                            </span>
+                          )}
+
+                          {sigMeta.recognizedTsp && (
+                            <span className="inline-flex items-center gap-0.5 rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-700">
+                              <Award className="h-2.5 w-2.5" /> {sigMeta.recognizedTsp}
+                            </span>
+                          )}
+                        </div>
+
+                        {(sigMeta.signerCn || sigMeta.issuerCn) && (
+                          <div className="space-y-0.5 text-[11px] leading-tight">
+                            {sigMeta.signerCn && (
+                              <div className="truncate text-slate-800">
+                                <span className="text-slate-400">CN:</span>{" "}
+                                <span className="font-semibold font-mono" data-no-translate="1">
+                                  {sigMeta.signerCn}
+                                </span>
+                              </div>
+                            )}
+                            {sigMeta.issuerCn && (
+                              <div className="truncate text-slate-600">
+                                <span className="text-slate-400">CA:</span>{" "}
+                                <span className="font-mono" data-no-translate="1">
+                                  {sigMeta.issuerCn}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {sigMeta.signatureUid && (
+                          <div className="flex items-center gap-1 text-[10px] font-mono text-slate-600" data-no-translate="1">
+                            <span className="text-slate-400">UID:</span>
+                            <span className="truncate max-w-[180px]" title={sigMeta.signatureUid}>
+                              {sigMeta.signatureUid}
+                            </span>
+                          </div>
+                        )}
+
+                        {sigMeta.sha256 && (
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedShaIds((prev) => ({ ...prev, [sub.id]: !prev[sub.id] }))
+                                }
+                                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-mono text-slate-600 hover:border-sky-300 hover:text-sky-700"
+                                data-no-translate="1"
+                              >
+                                <span>SHA256: {sigMeta.sha256.slice(0, 12)}...</span>
+                                {isShaExpanded ? (
+                                  <ChevronUp className="h-3 w-3" />
+                                ) : (
+                                  <ChevronDown className="h-3 w-3" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => copyText(sigMeta.sha256, `adm-sha-${sub.id}`)}
+                                title="Copy full SHA-256 digest"
+                                className="rounded border border-slate-200 bg-white p-0.5 text-slate-500 hover:text-sky-700"
+                              >
+                                {copiedKey === `adm-sha-${sub.id}` ? (
+                                  <Check className="h-3 w-3 text-emerald-600" />
+                                ) : (
+                                  <Copy className="h-3 w-3" />
+                                )}
+                              </button>
+                            </div>
+                            {isShaExpanded && (
+                              <div
+                                className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-mono text-slate-700 break-all"
+                                data-no-translate="1"
+                              >
+                                {sigMeta.sha256}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </td>
+
                       <td className="px-4 py-3">
                         <span
                           className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badge.cls}`}
@@ -915,7 +1663,7 @@ export default function AdminContractsPage() {
                           {badge.label}
                         </span>
                         {sub.reviewer_note && (
-                          <div className="text-[11px] text-slate-500 mt-1 max-w-[220px] break-words">
+                          <div className="text-[11px] text-slate-500 mt-1 max-w-[200px] break-words">
                             Note: {sub.reviewer_note}
                           </div>
                         )}

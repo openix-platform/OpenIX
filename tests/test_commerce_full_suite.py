@@ -4027,6 +4027,380 @@ class TestOpenIXCommerceFullSuite(unittest.TestCase):
         finally:
             database.DB_PATH = orig_db_path
 
+    # ==================================================================
+    # TEST 27: EU eIDAS & Türkiye 5070 PAdES Digital Signature E2E
+    # ==================================================================
+    def test_27_eidas_tr5070_pades_digital_signature_signing_and_verification(self) -> None:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives.serialization import pkcs12
+        from cryptography.x509.oid import NameOID
+
+        def _make_test_p12(cn: str, org: str, country: str, passphrase: str) -> bytes:
+            key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            subject = x509.Name(
+                [
+                    x509.NameAttribute(NameOID.COMMON_NAME, cn),
+                    x509.NameAttribute(NameOID.ORGANIZATION_NAME, org),
+                    x509.NameAttribute(NameOID.COUNTRY_NAME, country),
+                ]
+            )
+            now = datetime.datetime.now(datetime.timezone.utc)
+            cert = (
+                x509.CertificateBuilder()
+                .subject_name(subject)
+                .issuer_name(subject)
+                .public_key(key.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now - datetime.timedelta(hours=1))
+                .not_valid_after(now + datetime.timedelta(days=365))
+                .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+                .add_extension(
+                    x509.KeyUsage(
+                        digital_signature=True,
+                        content_commitment=True,
+                        key_encipherment=False,
+                        data_encipherment=False,
+                        key_agreement=False,
+                        key_cert_sign=False,
+                        crl_sign=False,
+                        encipher_only=False,
+                        decipher_only=False,
+                    ),
+                    critical=True,
+                )
+                .sign(key, hashes.SHA256())
+            )
+            return pkcs12.serialize_key_and_certificates(
+                name=cn.encode("utf-8"),
+                key=key,
+                cert=cert,
+                cas=None,
+                encryption_algorithm=serialization.BestAvailableEncryption(passphrase.encode("utf-8")),
+            )
+
+        def _tamper_pdf_before_byterange(pdf_bytes: bytes) -> bytes:
+            br_idx = pdf_bytes.find(b"/ByteRange")
+            self.assertGreater(br_idx, 20, "Signed PDF must contain /ByteRange dictionary entry")
+            tampered = bytearray(pdf_bytes)
+            target_pos = -1
+
+            # Prefer flipping 1 byte in the header comment line (keeps PDF syntax & xref offsets 100% intact)
+            nl1 = pdf_bytes.find(b"\n")
+            if 0 < nl1 < br_idx - 4 and pdf_bytes[nl1 + 1 : nl1 + 2] == b"%":
+                nl2 = pdf_bytes.find(b"\n", nl1 + 2, br_idx)
+                if nl2 > nl1 + 4:
+                    cand = nl2 - 2 if pdf_bytes[nl2 - 1] == ord("\r") else nl2 - 1
+                    if cand > nl1 + 1:
+                        target_pos = cand
+
+            if target_pos < 0:
+                s_idx = pdf_bytes.find(b"stream\n", 0, br_idx)
+                if s_idx != -1 and s_idx + 12 < br_idx:
+                    target_pos = s_idx + 10
+                else:
+                    target_pos = max(12, br_idx - 16)
+
+            orig_b = tampered[target_pos]
+            tampered[target_pos] = ord("Q") if orig_b != ord("Q") else ord("Z")
+            self.assertEqual(len(tampered), len(pdf_bytes))
+            self.assertNotEqual(bytes(tampered), pdf_bytes)
+            return bytes(tampered)
+
+        def _list_disk_p12_files() -> set[Path]:
+            root = Path(database.DATA_DIR)
+            if not root.exists():
+                return set()
+            return {
+                p.resolve()
+                for p in root.rglob("*")
+                if p.is_file() and p.suffix.lower() in (".p12", ".pfx")
+            }
+
+        self._create_member_record(65100, "Example Peering Network AS65100")
+
+        # 1. Legal frameworks & recognized EU QTSP + Turkish BTK ESHS providers
+        fw_r = self.client.get("/api/v1/contracts/digital-signature/frameworks")
+        self.assertEqual(fw_r.status_code, 200, fw_r.text)
+        fw_json = fw_r.json()
+        fw_blob = json.dumps(fw_json, ensure_ascii=False)
+        for fw_code in ("EU-eIDAS", "TR-5070", "INTL-UNCITRAL"):
+            self.assertIn(fw_code, fw_blob, f"Framework '{fw_code}' missing from /digital-signature/frameworks")
+        fw_blob_lower = fw_blob.lower()
+        for provider in ("e-Tuğra", "E-Güven", "TürkTrust", "Kamu SM", "D-Trust", "SwissSign", "InfoCert"):
+            self.assertIn(
+                provider.lower(),
+                fw_blob_lower,
+                f"Recognized QTSP/ESHS provider '{provider}' missing from /digital-signature/frameworks",
+            )
+
+        # 2. Clean start must ship with ZERO bundled operator .p12 certificate
+        cfg0_r = self.client.get("/api/v1/admin/contracts/digital-signature/config", headers=self.admin_headers)
+        self.assertEqual(cfg0_r.status_code, 200, cfg0_r.text)
+        cfg0 = cfg0_r.json()
+        has_op_0 = cfg0["has_operator_p12"] if "has_operator_p12" in cfg0 else cfg0.get("config", {}).get("has_operator_p12")
+        self.assertIs(has_op_0, False)
+
+        # 3. Dynamically generate test Operator RSA-2048 .p12 in memory (never committed to repo)
+        op_pass = "TestPass123!"
+        op_p12_bytes = _make_test_p12(
+            cn="Test IXP Operator",
+            org="OpenIX Test Exchange",
+            country="TR",
+            passphrase=op_pass,
+        )
+
+        # 4. Upload Operator .p12 -> assert 200, parsed Subject CN, zero passphrase leakage
+        up_r = self.client.post(
+            "/api/v1/admin/contracts/digital-signature/operator-p12",
+            files={"file": ("operator_test.p12", op_p12_bytes, "application/x-pkcs12")},
+            data={"passphrase": op_pass},
+            headers=self.admin_headers,
+        )
+        self.assertEqual(up_r.status_code, 200, up_r.text)
+        up_json = up_r.json()
+        up_cert_info = up_json.get("cert_info") or up_json.get("certificate") or {}
+        if isinstance(up_cert_info, dict) and "subject_cn" in up_cert_info:
+            self.assertEqual(up_cert_info["subject_cn"], "Test IXP Operator")
+        else:
+            self.assertIn("Test IXP Operator", json.dumps(up_json, ensure_ascii=False))
+        self.assertNotIn(op_pass, up_r.text, "Operator .p12 passphrase leaked in upload response")
+
+        cfg1_r = self.client.get("/api/v1/admin/contracts/digital-signature/config", headers=self.admin_headers)
+        self.assertEqual(cfg1_r.status_code, 200, cfg1_r.text)
+        cfg1 = cfg1_r.json()
+        has_op_1 = cfg1["has_operator_p12"] if "has_operator_p12" in cfg1 else cfg1.get("config", {}).get("has_operator_p12")
+        self.assertIs(has_op_1, True)
+        self.assertNotIn(op_pass, cfg1_r.text, "Operator .p12 passphrase leaked in admin config response")
+
+        conn = database.get_conn()
+        try:
+            for row in conn.execute("SELECT key, value FROM settings").fetchall():
+                self.assertNotIn(
+                    op_pass,
+                    str(row["value"] or ""),
+                    f"Operator .p12 passphrase stored in plaintext under settings key '{row['key']}'",
+                )
+        finally:
+            conn.close()
+
+        # 5. Wrong passphrase on .p12 upload MUST return 400
+        bad_up_r = self.client.post(
+            "/api/v1/admin/contracts/digital-signature/operator-p12",
+            files={"file": ("operator_test.p12", op_p12_bytes, "application/x-pkcs12")},
+            data={"passphrase": "WrongPassphrase!"},
+            headers=self.admin_headers,
+        )
+        self.assertEqual(bad_up_r.status_code, 400, bad_up_r.text)
+
+        # 6. Browser Digital Sign (TR-5070) -> real PAdES PDF + authentic & tampered verification
+        ds_r = self.client.post(
+            "/api/v1/contracts/digital-sign",
+            json={
+                "asn": 65100,
+                "legal_framework": "TR-5070",
+                "country_code": "TR",
+                "signer_name": "Ahmet Kaya",
+                "signer_title": "CTO",
+                "consent_accepted": True,
+                "signature_mode": "typed",
+                "typed_signature": "Ahmet Kaya",
+            },
+            headers=self.member_headers,
+        )
+        self.assertEqual(ds_r.status_code, 200, ds_r.text)
+        ds = ds_r.json()
+        self.assertIs(ds.get("pades_signed"), True)
+        sig_uid = ds.get("signature_uid")
+        self.assertTrue(isinstance(sig_uid, str) and len(sig_uid.strip()) > 0, f"Missing signature_uid: {ds}")
+        doc_sha256 = ds.get("document_sha256")
+        self.assertTrue(isinstance(doc_sha256, str) and len(doc_sha256) == 64, f"Invalid document_sha256: {doc_sha256}")
+        int(doc_sha256, 16)
+        sub_id = ds.get("submission_id") or ds.get("id")
+        self.assertIsNotNone(sub_id)
+
+        pdf_r = self.client.get(f"/api/v1/contracts/submission/{sub_id}/pdf", headers=self.member_headers)
+        self.assertEqual(pdf_r.status_code, 200, pdf_r.text)
+        signed_pdf = pdf_r.content
+        self.assertTrue(signed_pdf.startswith(b"%PDF-"), "Downloaded signed contract must be a valid PDF")
+        self.assertIn(b"/ByteRange", signed_pdf, "PAdES signed PDF must contain /ByteRange")
+        self.assertIn(b"/ETSI.CAdES.detached", signed_pdf, "PAdES signed PDF must use /ETSI.CAdES.detached")
+
+        # Verify authentic PAdES PDF
+        v_ok_r = self.client.post(
+            "/api/v1/contracts/verify-pdf",
+            files={"file": ("authentic_tr5070.pdf", signed_pdf, "application/pdf")},
+            headers=self.member_headers,
+        )
+        self.assertEqual(v_ok_r.status_code, 200, v_ok_r.text)
+        v_ok = v_ok_r.json()
+        self.assertIs(v_ok.get("has_digital_signatures"), True)
+        self.assertGreaterEqual(int(v_ok.get("signature_count", 0)), 1)
+        self.assertIs(v_ok.get("all_intact"), True)
+
+        # Tamper 1 byte before /ByteRange -> cryptographic tamper detection MUST fail all_intact
+        tampered_pdf = _tamper_pdf_before_byterange(signed_pdf)
+        v_bad_r = self.client.post(
+            "/api/v1/contracts/verify-pdf",
+            files={"file": ("tampered_tr5070.pdf", tampered_pdf, "application/pdf")},
+            headers=self.member_headers,
+        )
+        self.assertEqual(v_bad_r.status_code, 200, v_bad_r.text)
+        v_bad = v_bad_r.json()
+        self.assertIs(v_bad.get("all_intact"), False, f"1-byte tampered PDF must NOT pass integrity check: {v_bad}")
+
+        # 7. Public verification endpoint (unauthenticated) -> valid, no PII leakage
+        pub_v_r = self.client.get(f"/api/v1/contracts/verify/{sig_uid}")
+        self.assertEqual(pub_v_r.status_code, 200, pub_v_r.text)
+        pub_v = pub_v_r.json()
+        self.assertIs(pub_v.get("valid"), True)
+        self.assertEqual(pub_v.get("legal_framework"), "TR-5070")
+        self.assertEqual(pub_v.get("document_sha256"), doc_sha256)
+        self.assertIs(pub_v.get("pades_signed"), True)
+        self.assertNotIn("signer_email", pub_v)
+        self.assertNotIn("signer_ip", pub_v)
+        self.assertNotIn(self.member_user["email"], pub_v_r.text)
+
+        # 8. Member one-time in-memory .p12 signing (EU-eIDAS) -> zero member .p12 persisted on disk
+        mem_pass = "MemberPass99!"
+        mem_p12_bytes = _make_test_p12(
+            cn="Euro ISP Signatory",
+            org="Example Peering Network GmbH",
+            country="DE",
+            passphrase=mem_pass,
+        )
+        p12_files_before_member = _list_disk_p12_files()
+
+        p12_r = self.client.post(
+            "/api/v1/contracts/sign-with-p12",
+            files={"file": ("euro_isp_member.p12", mem_p12_bytes, "application/x-pkcs12")},
+            data={
+                "asn": "65100",
+                "legal_framework": "EU-eIDAS",
+                "country_code": "DE",
+                "passphrase": mem_pass,
+                "consent_accepted": "true",
+            },
+            headers=self.member_headers,
+        )
+        self.assertEqual(p12_r.status_code, 200, p12_r.text)
+        p12_json = p12_r.json()
+        self.assertIs(p12_json.get("pades_signed"), True)
+        self.assertEqual(p12_json["cert_info"]["subject_cn"], "Euro ISP Signatory")
+        self.assertNotIn(mem_pass, p12_r.text)
+        sub_id_p12 = p12_json.get("submission_id") or p12_json.get("id")
+        self.assertIsNotNone(sub_id_p12)
+
+        p12_pdf_r = self.client.get(f"/api/v1/contracts/submission/{sub_id_p12}/pdf", headers=self.member_headers)
+        self.assertEqual(p12_pdf_r.status_code, 200, p12_pdf_r.text)
+        p12_signed_pdf = p12_pdf_r.content
+        self.assertTrue(p12_signed_pdf.startswith(b"%PDF-"))
+        self.assertIn(b"/ByteRange", p12_signed_pdf)
+        self.assertIn(b"/ETSI.CAdES.detached", p12_signed_pdf)
+
+        v_p12_r = self.client.post(
+            "/api/v1/contracts/verify-pdf",
+            files={"file": ("member_p12_signed.pdf", p12_signed_pdf, "application/pdf")},
+            headers=self.member_headers,
+        )
+        self.assertEqual(v_p12_r.status_code, 200, v_p12_r.text)
+        self.assertIs(v_p12_r.json().get("all_intact"), True)
+
+        p12_files_after_member = _list_disk_p12_files()
+        new_member_p12_files = p12_files_after_member - p12_files_before_member
+        self.assertEqual(
+            new_member_p12_files,
+            set(),
+            f"Member .p12 certificate MUST NOT be written to disk in DATA_DIR: {new_member_p12_files}",
+        )
+        for p12_path in p12_files_after_member:
+            self.assertNotIn("member", p12_path.name.lower())
+            self.assertNotIn("euro_isp", p12_path.name.lower())
+            self.assertNotEqual(p12_path.read_bytes(), mem_p12_bytes)
+
+        # 9. External QES/PAdES upload auto-verification via POST /api/v1/contracts/submit
+        ext_r = self.client.post(
+            "/api/v1/contracts/submit",
+            data={"asn": "65100"},
+            files={"file": ("external_qes_signed.pdf", p12_signed_pdf, "application/pdf")},
+            headers=self.member_headers,
+        )
+        self.assertEqual(ext_r.status_code, 200, ext_r.text)
+        ext_json = ext_r.json()
+        ext_sub_id = ext_json.get("submission_id") or ext_json.get("id")
+        self.assertIsNotNone(ext_sub_id)
+
+        conn = database.get_conn()
+        try:
+            sub_row = dict(conn.execute("SELECT * FROM contract_submissions WHERE id=?", (ext_sub_id,)).fetchone())
+        finally:
+            conn.close()
+
+        snap = {}
+        try:
+            snap = json.loads(sub_row.get("member_snapshot_json") or "{}")
+        except Exception:
+            snap = {}
+
+        ext_signing_method = (
+            sub_row.get("signing_method")
+            or ext_json.get("signing_method")
+            or snap.get("signing_method")
+            or snap.get("method")
+        )
+        self.assertEqual(
+            ext_signing_method,
+            "external_pades",
+            f"External PAdES upload must record signing_method='external_pades' (row={sub_row}, resp={ext_json})",
+        )
+
+        ext_all_intact = None
+        if "all_intact" in ext_json:
+            ext_all_intact = ext_json["all_intact"]
+        if ext_all_intact is None:
+            for val in ext_json.values():
+                if isinstance(val, dict) and "all_intact" in val:
+                    ext_all_intact = val["all_intact"]
+                    break
+        if ext_all_intact is None and isinstance(snap, dict) and "all_intact" in snap:
+            ext_all_intact = snap["all_intact"]
+        if ext_all_intact is None:
+            for col_name, raw_col in sub_row.items():
+                if isinstance(raw_col, str) and raw_col.startswith("{") and "all_intact" in raw_col:
+                    try:
+                        parsed_col = json.loads(raw_col)
+                        if isinstance(parsed_col, dict) and "all_intact" in parsed_col:
+                            ext_all_intact = parsed_col["all_intact"]
+                            break
+                    except Exception:
+                        pass
+        self.assertIs(
+            ext_all_intact,
+            True,
+            f"External PAdES upload auto-verification must report all_intact=True (row={sub_row}, resp={ext_json})",
+        )
+
+        # 10. Delete Operator .p12 -> 200 & has_operator_p12 is False
+        del_r = self.client.delete(
+            "/api/v1/admin/contracts/digital-signature/operator-p12",
+            headers=self.admin_headers,
+        )
+        self.assertEqual(del_r.status_code, 200, del_r.text)
+        del_json = del_r.json()
+        self.assertIs(del_json.get("has_operator_p12"), False)
+
+        cfg_final_r = self.client.get("/api/v1/admin/contracts/digital-signature/config", headers=self.admin_headers)
+        self.assertEqual(cfg_final_r.status_code, 200, cfg_final_r.text)
+        cfg_final = cfg_final_r.json()
+        has_op_final = (
+            cfg_final["has_operator_p12"]
+            if "has_operator_p12" in cfg_final
+            else cfg_final.get("config", {}).get("has_operator_p12")
+        )
+        self.assertIs(has_op_final, False)
+        self.assertEqual(_list_disk_p12_files(), set(), "No .p12/.pfx files should remain after operator delete")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
