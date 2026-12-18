@@ -1,6 +1,8 @@
 name: "Weekly Cybersecurity & CVE Audit"
 
 on:
+  pull_request:
+    branches: ["main"]
   schedule:
     - cron: "0 2 * * 0"
   push:
@@ -8,6 +10,8 @@ on:
     paths:
       - "backend/**"
       - "frontend/package.json"
+      - "frontend/package-lock.json"
+      - ".github/requirements/**"
       - "Dockerfile"
       - ".gitleaks.toml"
       - "scripts/**"
@@ -16,30 +20,30 @@ on:
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   backend-cve-and-sast:
     name: Backend CVE (pip-audit) & SAST (Bandit)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install security scanners
-        run: python -m pip install --upgrade pip pip-audit bandit
-
-      - name: Run pip-audit CVE scan on backend/requirements.txt
         run: |
-          pip-audit -r backend/requirements.txt --format json --output pip-audit-report.json || true
-          pip-audit -r backend/requirements.txt
+          python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/audit.lock
+
+      - name: Run pip-audit CVE scan on backend/requirements.lock
+        run: |
+          pip-audit --require-hashes -r backend/requirements.lock --format json --output pip-audit-report.json
 
       - name: Run Bandit SAST scan (Backend + 24 Virtual POS Adapters)
         run: |
@@ -49,7 +53,7 @@ jobs:
 
       - name: Upload Backend Security Reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: backend-security-audit-reports
           path: |
@@ -60,48 +64,68 @@ jobs:
   frontend-cve-audit:
     name: Frontend Dependency CVE Audit (npm audit)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: frontend
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
+          package-manager-cache: false
 
       - name: Install dependencies and run npm audit
         run: |
-          npm install --package-lock-only
-          npm audit --audit-level=high --json > npm-audit-report.json || true
-          npm audit --audit-level=high
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm audit --audit-level=high --json > npm-audit-report.json
 
       - name: Upload Frontend Security Report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: frontend-security-audit-report
           path: frontend/npm-audit-report.json
           retention-days: 30
 
   trivy-container-and-fs-scan:
+    permissions:
+      contents: read
+      security-events: write
     name: "Aqua Trivy — Filesystem & Container CVE Scan"
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Build OpenIX container image for CVE scanning
         run: docker build -t openix:ci-scan .
 
+      - name: Verify container identity and removed build tooling
+        run: |
+          test "$(docker image inspect openix:ci-scan --format '{{.Architecture}}')" = amd64
+          docker run --rm --entrypoint python openix:ci-scan -c 'import importlib.util, os; assert os.getuid() == 10001; assert all(importlib.util.find_spec(m) is None for m in ("pip", "setuptools", "ensurepip"))'
+          docker run -d --name openix-smoke -p 127.0.0.1:18080:8080 openix:ci-scan
+          trap 'docker logs openix-smoke; docker rm -f openix-smoke' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:18080/ > /dev/null; then
+              echo "Container serves the frontend as uid 10001"
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+
       - name: Run Aqua Trivy Filesystem CVE Scan
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: "."
@@ -112,7 +136,7 @@ jobs:
           skip-dirs: tests
 
       - name: Run Aqua Trivy Container Image CVE Scan
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
           image-ref: openix:ci-scan
@@ -124,7 +148,7 @@ jobs:
 
       - name: Upload Trivy SARIF Artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: trivy-image-sarif-report
           path: trivy-image-results.sarif
@@ -133,29 +157,30 @@ jobs:
 
       - name: Upload Trivy SARIF to GitHub Code Scanning
         if: always() && hashFiles('trivy-image-results.sarif') != ''
-        continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-image-results.sarif
 
   semgrep-sast:
     name: "Semgrep SAST — OWASP Top 10, Python & React"
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       PYTHONUTF8: "1"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install Semgrep SAST scanner
-        run: python -m pip install --upgrade pip semgrep
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/semgrep.lock
 
       - name: Run Semgrep SAST scan (OWASP Top 10, Python, React)
         run: |
@@ -172,7 +197,7 @@ jobs:
 
       - name: Upload Semgrep SAST Report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: semgrep-sast-report
           path: semgrep-report.json
@@ -182,9 +207,10 @@ jobs:
   gitleaks-secret-scan:
     name: "Gitleaks — Zero Secret & API Key Leak Scan"
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository (HEAD tree)
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -194,11 +220,8 @@ jobs:
           set -euo pipefail
           GITLEAKS_VERSION="8.24.2"
           DOWNLOAD_URL="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          if ! curl -fsSL "${DOWNLOAD_URL}" -o /tmp/gitleaks.tar.gz; then
-            LATEST_TAG="$(curl -fsSL https://api.github.com/repos/gitleaks/gitleaks/releases/latest | grep -oE '"tag_name":\s*"v[^"]+"' | head -n1 | cut -d'"' -f4)"
-            LATEST_VER="${LATEST_TAG#v}"
-            curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/${LATEST_TAG}/gitleaks_${LATEST_VER}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
-          fi
+          curl --proto '=https' --proto-redir '=https' --retry 3 -fsSL "${DOWNLOAD_URL}" -o /tmp/gitleaks.tar.gz
+          echo "fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e  /tmp/gitleaks.tar.gz" | sha256sum --check -
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           chmod +x /tmp/gitleaks
           /tmp/gitleaks version
@@ -216,7 +239,7 @@ jobs:
 
       - name: Upload Gitleaks Secret Scan Report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gitleaks-secret-scan-report
           path: gitleaks-report.json
@@ -226,14 +249,15 @@ jobs:
   cyclonedx-sbom:
     name: "Syft CycloneDX SBOM (EU CRA Compliance)"
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Generate CycloneDX JSON SBOM
-        uses: anchore/sbom-action@v0.24.4
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: .
           format: cyclonedx-json
@@ -242,7 +266,7 @@ jobs:
 
       - name: Upload CycloneDX SBOM Artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: openix-cyclonedx-sbom
           path: openix-sbom-cyclonedx.json
