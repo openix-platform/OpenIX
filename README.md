@@ -16,12 +16,12 @@
   <img src="https://img.shields.io/badge/Virtual%20POS-24%20Gateways%20%C2%B7%204%20Continents-635bff?style=for-the-badge" alt="24 Virtual POS Gateways across 4 Continents" />
   <img src="https://img.shields.io/badge/Languages-30%20European-10b981?style=for-the-badge" alt="30 European Languages" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-4f46e5?style=for-the-badge" alt="MCP JSON-RPC 2.0" />
-  <a href="docs/SECURITY_AUDIT_REPORT.md"><img src="https://img.shields.io/badge/Security%20Audit-0%20CVEs%20%C2%B7%20Weekly%20CI-16a34a?style=for-the-badge" alt="Cybersecurity Audit Report — 0 CVEs" /></a>
+  <a href="https://github.com/openix-platform/OpenIX/actions/workflows/weekly-security-audit.yml"><img src="https://github.com/openix-platform/OpenIX/actions/workflows/weekly-security-audit.yml/badge.svg?branch=main" alt="Weekly security workflow on main" /></a>
   <img src="https://img.shields.io/badge/Agentic-4%2F4%20ARD%20%2B%20llms.txt-0d9488?style=for-the-badge" alt="4/4 Agentic Discovery" />
 </p>
 
 <p align="center">
-  <a href="#cybersecurity--zero-cve-certification-showcase">Security &amp; Trust (9 Scanners)</a> •
+  <a href="#security-checks-and-reports">Security &amp; Trust (9 Scanners)</a> •
   <a href="#quick-start-1-command-docker--podman-deployment">Quick Start</a> •
   <a href="#supported-virtual-pos--payment-providers-v52">Virtual POS (24)</a> •
   <a href="#openix-vs-legacy-ixp-manager--feature-comparison">IXP Manager Comparison</a> •
@@ -31,25 +31,15 @@
   <a href="docs/INSTALLATION.md">Documentation</a>
 </p>
 
-<!-- Continuous Security & Trust Shield Bar -->
+## Security checks and reports
+
 <p align="center">
-  <a href="https://github.com/openix-platform/OpenIX/actions/workflows/codeql.yml"><img src="https://img.shields.io/badge/CodeQL-Passing%20%C2%B7%20SAST-047857?style=for-the-badge&logo=githubactions&logoColor=white" alt="CodeQL SAST Passing" /></a>
-  <a href="https://github.com/openix-platform/OpenIX/actions/workflows/scorecard.yml"><img src="https://img.shields.io/badge/OpenSSF%20Scorecard-v2.6%20Verified-0284c7?style=for-the-badge&logo=linuxfoundation&logoColor=white" alt="OpenSSF Scorecard v2.6" /></a>
-  <a href="https://github.com/openix-platform/OpenIX/actions/workflows/weekly-security-audit.yml"><img src="https://img.shields.io/badge/Aqua%20Trivy-FS%20%26%20Container-0ea5e9?style=for-the-badge&logo=trivy&logoColor=white" alt="Aqua Trivy FS & Container" /></a>
-  <a href="https://github.com/openix-platform/OpenIX/actions/workflows/weekly-security-audit.yml"><img src="https://img.shields.io/badge/Semgrep%20SAST-OWASP%20Top%2010-10b981?style=for-the-badge&logo=owasp&logoColor=white" alt="Semgrep SAST OWASP Top 10" /></a>
-  <a href="https://github.com/openix-platform/OpenIX/actions/workflows/weekly-security-audit.yml"><img src="https://img.shields.io/badge/Gitleaks-0%20Secrets-16a34a?style=for-the-badge&logo=git&logoColor=white" alt="Gitleaks 0 Secrets" /></a>
-  <br />
-  <a href="https://github.com/openix-platform/OpenIX/actions/workflows/weekly-security-audit.yml"><img src="https://img.shields.io/badge/pip--audit%20%2F%20OSV-0%20CVEs-16a34a?style=for-the-badge&logo=pypi&logoColor=white" alt="pip-audit / OSV 0 CVEs" /></a>
-  <a href="https://github.com/openix-platform/OpenIX/actions/workflows/weekly-security-audit.yml"><img src="https://img.shields.io/badge/npm%20audit-0%20CVEs-16a34a?style=for-the-badge&logo=npm&logoColor=white" alt="npm audit 0 CVEs" /></a>
-  <a href="https://github.com/openix-platform/OpenIX/actions/workflows/weekly-security-audit.yml"><img src="https://img.shields.io/badge/Bandit%20SAST-Python%20Hardened-0f766e?style=for-the-badge&logo=python&logoColor=white" alt="Bandit SAST" /></a>
-  <a href="docs/SECURITY_AUDIT_REPORT.md"><img src="https://img.shields.io/badge/CycloneDX%20SBOM-EU%20CRA%20Ready-4f46e5?style=for-the-badge&logo=owasp&logoColor=white" alt="CycloneDX SBOM EU CRA" /></a>
+  <a href="https://github.com/openix-platform/OpenIX/actions/workflows/ci-commerce-i18n.yml"><img src="https://github.com/openix-platform/OpenIX/actions/workflows/ci-commerce-i18n.yml/badge.svg?branch=main" alt="Backend and i18n workflow on main" /></a>
+  <a href="https://github.com/openix-platform/OpenIX/actions/workflows/codeql.yml"><img src="https://github.com/openix-platform/OpenIX/actions/workflows/codeql.yml/badge.svg?branch=main" alt="CodeQL workflow on main" /></a>
+  <a href="https://github.com/openix-platform/OpenIX/actions/workflows/scorecard.yml"><img src="https://github.com/openix-platform/OpenIX/actions/workflows/scorecard.yml/badge.svg?branch=main" alt="OpenSSF Scorecard workflow on main" /></a>
 </p>
 
----
-
-## Cybersecurity & Zero-CVE Certification Showcase
-
-OpenIX enforces a **9-scanner continuous security pipeline** on every push to `main` and every weekly scheduled CI run, backed by a live public **`/security` Cybersecurity & Trust Center** (`GET /api/v1/public/security-trust`) and a zero-bundled-secrets guarantee:
+The badges show the status of each workflow on `main`. See the [Scorecard report](https://scorecard.dev/viewer/?uri=github.com/openix-platform/OpenIX) for the numerical supply-chain score. Each run has its own scope and date. See [CI dependencies and review](docs/CI_DEPENDENCIES.md) for the release checks and [audit history](docs/SECURITY_AUDIT_REPORT.md) for previous results.
 
 <table align="center">
   <tr>
@@ -72,18 +62,18 @@ OpenIX enforces a **9-scanner continuous security pipeline** on every push to `m
       <sub><strong>Semgrep SAST</strong> · OWASP Top 10 &amp; security-audit rulesets across stack</sub>
     </td>
     <td align="center" width="33%" style="padding:12px 16px;">
-      <a href="https://github.com/openix-platform/OpenIX/actions/workflows/weekly-security-audit.yml"><img src="https://img.shields.io/badge/Gitleaks-0%20Secrets-16a34a?style=flat-square&logo=git&logoColor=white" alt="Gitleaks 0 Secrets" /></a><br/>
-      <sub><strong>Gitleaks (0 Secrets)</strong> · Full git history &amp; working-tree credential scan</sub>
+      <a href="https://github.com/openix-platform/OpenIX/actions/workflows/weekly-security-audit.yml"><img src="https://img.shields.io/badge/Gitleaks-Working%20tree-16a34a?style=flat-square&logo=git&logoColor=white" alt="Gitleaks working tree" /></a><br/>
+      <sub><strong>Gitleaks</strong> · Credential checks on the checked-out tree</sub>
     </td>
     <td align="center" width="33%" style="padding:12px 16px;">
-      <a href="https://github.com/openix-platform/OpenIX/actions/workflows/weekly-security-audit.yml"><img src="https://img.shields.io/badge/pip--audit%20%2F%20OSV-0%20CVEs-16a34a?style=flat-square&logo=pypi&logoColor=white" alt="pip-audit / OSV 0 CVEs" /></a><br/>
-      <sub><strong>pip-audit / OSV (0 CVEs)</strong> · Live NVD / PySec backend dependency audit</sub>
+      <a href="https://github.com/openix-platform/OpenIX/actions/workflows/weekly-security-audit.yml"><img src="https://img.shields.io/badge/pip--audit%20%2F%20OSV-Dependencies-16a34a?style=flat-square&logo=pypi&logoColor=white" alt="pip-audit / OSV dependencies" /></a><br/>
+      <sub><strong>pip-audit / OSV</strong> · Live NVD / PySec backend dependency audit</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="33%" style="padding:12px 16px;">
-      <a href="https://github.com/openix-platform/OpenIX/actions/workflows/weekly-security-audit.yml"><img src="https://img.shields.io/badge/npm%20audit-0%20CVEs-16a34a?style=flat-square&logo=npm&logoColor=white" alt="npm audit 0 CVEs" /></a><br/>
-      <sub><strong>npm audit (0 CVEs)</strong> · React 18 / Vite 6 frontend dependency verification</sub>
+      <a href="https://github.com/openix-platform/OpenIX/actions/workflows/weekly-security-audit.yml"><img src="https://img.shields.io/badge/npm%20audit-Dependencies-16a34a?style=flat-square&logo=npm&logoColor=white" alt="npm audit dependencies" /></a><br/>
+      <sub><strong>npm audit</strong> · React 18 / Vite 6 frontend dependency verification</sub>
     </td>
     <td align="center" width="33%" style="padding:12px 16px;">
       <a href="https://github.com/openix-platform/OpenIX/actions/workflows/weekly-security-audit.yml"><img src="https://img.shields.io/badge/Bandit-Python%20SAST-0f766e?style=flat-square&logo=python&logoColor=white" alt="Bandit SAST" /></a><br/>
@@ -99,8 +89,8 @@ OpenIX enforces a **9-scanner continuous security pipeline** on every push to `m
 > [!IMPORTANT]
 > **Self-Healing Auto-CVE Fixer (`scripts/openix_cve_autofixer.py`) — Docker / Nginx / Python / React**
 > - **Automated Vulnerability Remediation:** Continuously scans **OS / Docker / Nginx** packages, **Python (`backend/requirements.txt`)**, and **React / Vite (`frontend/package.json`)** against OSV/NVD advisories and applies targeted version patches.
-> - **Strict Verification Gate & Automatic Rollback:** Every candidate patch is gated by the full **27-test integration suite + Vite production build** before commit — if any test or build check fails, `openix_cve_autofixer.py` performs an **automatic byte-for-byte rollback** to the exact pre-patch snapshot.
-> - **Live Public `/security` Trust Center:** Every OpenIX deployment exposes a transparent **`/security`** Cybersecurity & Trust Center (`GET /api/v1/public/security-trust`) publishing real-time scanner coverage, 0-CVE status, 24 Virtual POS gateway security checks, and full audit history ([`docs/SECURITY_AUDIT_REPORT.md`](docs/SECURITY_AUDIT_REPORT.md)).
+> - **Strict Verification Gate & Automatic Rollback:** Every candidate patch is gated by the full **commerce integration suite + Vite production build** before commit — if any test or build check fails, `openix_cve_autofixer.py` performs an **automatic byte-for-byte rollback** to the exact pre-patch snapshot.
+> - **Live Public `/security` Trust Center:** Every OpenIX deployment exposes a transparent **`/security`** Cybersecurity & Trust Center (`GET /api/v1/public/security-trust`) publishing scanner coverage, 24 Virtual POS gateway security checks, and full audit history ([`docs/SECURITY_AUDIT_REPORT.md`](docs/SECURITY_AUDIT_REPORT.md)).
 
 ---
 
@@ -277,7 +267,7 @@ Network operators searching for an **open source IXP manager** or a modern alter
 | **Global PDF Contracts Studio** | Auto-populated multi-page ReportLab **Interconnection Agreement PDFs** (13 global clauses + Annex A: Parties, Technical Parameters & Dual Signatures + Annex B: Cryptographic Signature Certificate), 26 dynamic `{variable}` pills, Theme-Matched or Classic Legal PDF styles, **EU eIDAS & Türkiye 5070 PAdES cryptographic signing**, member signed PDF upload with automatic QES/e-İmza verification, and Admin **Approve & Activate IX Port** workflow. |
 | **104-Model AI & MCP Orchestrator** | Preloaded December 2026 104-model catalog (**Groq default `qwen/qwen3.8-27b`**, Google Gemini, DeepSeek, OpenAI ChatGPT, NVIDIA Build, Ollama Local & Cloud) with Free/Paid/Local/Trial badges, redundant failover providers, **atomic ticket collision locks**, per-customer persistent memory, **Multi-Agent Debate**, **MCP JSON-RPC 2.0 (`/api/v1/mcp`)** with ready-to-copy prompts for **Antigravity, Claude, Codex & DeepSeek**, and automated port delivery emails with initial Ping/Jitter tables. |
 | **Public Member Network Cards** | Customizable `/u/:slug` operator showcase cards with **PNG/JPG/WEBP/GIF/MP4** cover banners, separate Light & Dark company logos, MANRS shimmer badges, live traffic metrics, and **10 granular visibility switchers**. |
-| **Zero-Spoofing Security & Trust Center** | Public **`/security` Cybersecurity & Trust Center** (`GET /api/v1/public/security-trust`), 9-scanner CI security pipeline (0 CVEs, 0 secrets, EU CRA CycloneDX SBOM), self-healing **`scripts/openix_cve_autofixer.py`** (automated patch + 27-test/Vite verification + automatic rollback), mandatory **PeeringDB OAuth2** onboarding, **WHOIS/RDAP 6-Digit Email OTP**, **TOTP + Email 2FA**, adaptive flood CAPTCHA, and strict **Monitoring Ownership Isolation**. |
+| **Zero-Spoofing Security & Trust Center** | Public **`/security` Cybersecurity & Trust Center** (`GET /api/v1/public/security-trust`), CI security reports and CycloneDX SBOM, self-healing **`scripts/openix_cve_autofixer.py`** (automated patch + integration tests and Vite verification + automatic rollback), mandatory **PeeringDB OAuth2** onboarding, **WHOIS/RDAP 6-Digit Email OTP**, **TOTP + Email 2FA**, adaptive flood CAPTCHA, and strict **Monitoring Ownership Isolation**. |
 | **Modular Packages & Auto-Updater** | GitHub Releases version checker with Admin top notification banner, English release changelog viewer, Auto-Update toggle, and 6 toggleable **Modular Feature Packages**. |
 
 ### EU eIDAS & Türkiye 5070 Cryptographic Digital Signature (PAdES)
@@ -523,7 +513,7 @@ The installer configures a zero-dependency multi-threaded Python 3 systemd servi
 | [**Visual Feature Walkthrough (39 Light & Dark Screenshots)**](docs/FEATURES_AND_WALKTHROUGH.md) | Step-by-step illustrated tour of all 4 Homepage Themes, Page Builder, Member Portal, Speed Test, Public Member Cards, PDF Contracts, AI/MCP Studio, and Auto-Updater. |
 | [**API, Euro-IX IX-F, Speed Test & MCP Guide**](docs/API_AND_MCP.md) | Euro-IX IX-F v1.0 feeds, native MCP JSON-RPC 2.0 server for Antigravity/Claude/Codex/DeepSeek, 104-model 2026 catalog, and 1-line bash member Speed Test VPS agent. |
 | [**Global Interconnection Agreements & Governance**](docs/CONTRACTS_AND_GOVERNANCE.md) | Automated ReportLab legal PDF generation (13 clauses + Annex A), 26 dynamic variables, WHOIS 6-digit ASN OTP, and strict monitoring ownership isolation. |
-| [**Cybersecurity & CVE Audit Report (9 Scanners · 0 CVEs)**](docs/SECURITY_AUDIT_REPORT.md) | Full 9-scanner CI matrix (`CodeQL`, `OpenSSF Scorecard v2.6`, `Aqua Trivy`, `Semgrep`, `Gitleaks`, `pip-audit`, `npm audit`, `Bandit`, `CycloneDX SBOM`), 24 Virtual POS cryptographic audit, public `/security` Trust Center, and `scripts/openix_cve_autofixer.py` rollback workflow. |
+| [**Cybersecurity & CVE Audit Report**](docs/SECURITY_AUDIT_REPORT.md) | Full 9-scanner CI matrix (`CodeQL`, `OpenSSF Scorecard v2.6`, `Aqua Trivy`, `Semgrep`, `Gitleaks`, `pip-audit`, `npm audit`, `Bandit`, `CycloneDX SBOM`), 24 Virtual POS cryptographic audit, public `/security` Trust Center, and `scripts/openix_cve_autofixer.py` rollback workflow. |
 | [**Global IXP Community Announcement**](docs/GLOBAL_IXP_ANNOUNCEMENT.md) | Ready-to-share introduction copy for Euro-IX, PeeringDB, and global peering communities. |
 
 ---
