@@ -1,5 +1,5 @@
 # Stage 1: Build React + Vite + Tailwind + Recharts frontend
-FROM node:20-alpine AS frontend-build
+FROM node:22-alpine AS frontend-build
 WORKDIR /app/frontend
 COPY frontend/package.json ./
 RUN npm install --no-audit --no-fund
@@ -13,7 +13,7 @@ ENV PYTHONUNBUFFERED=1
 ENV OPENIX_DATA_DIR=/data
 ENV OPENIX_FRONTEND_DIST=/app/frontend/dist
 
-RUN apt-get update && apt-get install -y --no-install-recommends iputils-ping traceroute fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends iputils-ping traceroute fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
 
 COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt

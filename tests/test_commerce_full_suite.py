@@ -4401,6 +4401,274 @@ class TestOpenIXCommerceFullSuite(unittest.TestCase):
         self.assertIs(has_op_final, False)
         self.assertEqual(_list_disk_p12_files(), set(), "No .p12/.pfx files should remain after operator delete")
 
+    # ==================================================================
+    # TEST 28: Public Security & Trust Center API + CVE Auto-Fixer Rollback
+    # ==================================================================
+    def test_28_security_trust_center_api_and_cve_autofixer_rollback(self) -> None:
+        import contextlib
+        import importlib.util
+        import inspect
+        from unittest import mock
+
+        # 1. Public unauthenticated GET /api/v1/public/security-trust
+        trust_r = self.client.get("/api/v1/public/security-trust")
+        self.assertEqual(trust_r.status_code, 200, trust_r.text)
+        trust = trust_r.json()
+
+        zero_cve = trust.get("zero_cve") or {}
+        self.assertEqual(zero_cve.get("backend_cves"), 0, f"Expected 0 backend CVEs: {trust}")
+        self.assertEqual(zero_cve.get("frontend_cves"), 0, f"Expected 0 frontend CVEs: {trust}")
+
+        scanners_raw = trust.get("scanners")
+        if isinstance(scanners_raw, dict):
+            scanner_ids = set(scanners_raw.keys())
+        elif isinstance(scanners_raw, list):
+            scanner_ids = {
+                (item.get("id") or item.get("scanner_id") or item.get("key"))
+                for item in scanners_raw
+                if isinstance(item, dict)
+            }
+        else:
+            scanner_ids = set()
+
+        expected_scanners = {
+            "codeql",
+            "openssf_scorecard",
+            "trivy",
+            "semgrep",
+            "gitleaks",
+            "pip_audit",
+            "npm_audit",
+            "bandit",
+            "cyclonedx_sbom",
+        }
+        self.assertTrue(
+            expected_scanners.issubset(scanner_ids),
+            f"Missing required scanners {expected_scanners - scanner_ids}; got {scanner_ids}",
+        )
+
+        vpos = trust.get("virtual_pos_security") or {}
+        self.assertEqual(vpos.get("verified_gateways"), 24)
+        self.assertEqual(vpos.get("continents"), 4)
+
+        live_posture = trust.get("live_posture") or {}
+        self.assertIs(live_posture.get("zero_bundled_secrets"), True)
+
+        # Ensure ZERO secret values or private keys leak in the public trust response
+        forbidden_leaks = [
+            os.environ["OPENIX_JWT_SECRET"],
+            os.environ["OPENIX_VAULT_KEY"],
+            "-----BEGIN PRIVATE KEY-----",
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "sk_live_",
+            "whsec_",
+            "oix_mcp_",
+        ]
+        for secret_marker in forbidden_leaks:
+            self.assertNotIn(
+                secret_marker,
+                trust_r.text,
+                f"Sensitive secret marker '{secret_marker}' leaked in /api/v1/public/security-trust",
+            )
+
+        # 2. Dynamically import scripts/openix_cve_autofixer.py
+        autofixer_path = _REPO_ROOT / "scripts" / "openix_cve_autofixer.py"
+        self.assertTrue(autofixer_path.is_file(), f"Missing autofixer script: {autofixer_path}")
+        spec = importlib.util.spec_from_file_location("openix_cve_autofixer", autofixer_path)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        autofixer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(autofixer)
+
+        self.assertTrue(hasattr(autofixer, "apply_python_fixes"), "Missing apply_python_fixes in autofixer")
+        self.assertTrue(hasattr(autofixer, "run_autofix_cycle"), "Missing run_autofix_cycle in autofixer")
+
+        mock_py_finding = {
+            "ecosystem": "PyPI",
+            "package": "fastapi",
+            "name": "fastapi",
+            "installed_version": "0.100.0",
+            "current_version": "0.100.0",
+            "version": "0.100.0",
+            "fixed_version": "0.168.3",
+            "fix_version": "0.168.3",
+            "fix_versions": ["0.168.3"],
+            "cve_id": "CVE-2026-99999",
+            "id": "CVE-2026-99999",
+            "advisory_id": "GHSA-openix-test-0001",
+            "severity": "HIGH",
+            "summary": "Simulated FastAPI vulnerability for auto-fixer rollback test",
+        }
+
+        original_req_bytes = b"fastapi==0.100.0\n"
+        mock_pkg_json = {
+            "name": "openix-frontend-test",
+            "version": "5.2.0",
+            "private": True,
+            "dependencies": {
+                "react": "18.3.1",
+                "react-dom": "18.3.1",
+            },
+            "devDependencies": {
+                "vite": "^6.4.6",
+            },
+        }
+
+        with tempfile.TemporaryDirectory(prefix="openix_cve_autofix_test_") as tmp_dir:
+            mock_repo = Path(tmp_dir)
+            (mock_repo / "backend").mkdir(parents=True, exist_ok=True)
+            (mock_repo / "frontend").mkdir(parents=True, exist_ok=True)
+            req_path = mock_repo / "backend" / "requirements.txt"
+            pkg_path = mock_repo / "frontend" / "package.json"
+            status_path = mock_repo / "cve_autofix_status.json"
+
+            req_path.write_bytes(original_req_bytes)
+            pkg_path.write_text(json.dumps(mock_pkg_json, indent=2) + "\n", encoding="utf-8")
+
+            # (a) Direct unit check: apply_python_fixes upgrades fastapi==0.100.0 -> fastapi==0.168.3
+            apply_sig = inspect.signature(autofixer.apply_python_fixes)
+            apply_params = list(apply_sig.parameters.values())
+            first_name = apply_params[0].name.lower() if apply_params else ""
+            first_arg = (
+                mock_repo
+                if any(tok in first_name for tok in ("repo", "root", "project", "base"))
+                and "req" not in first_name
+                else req_path
+            )
+            second_arg: Any = [dict(mock_py_finding)]
+            if len(apply_params) >= 2:
+                sec_name = apply_params[1].name.lower()
+                sec_ann = str(apply_params[1].annotation).lower()
+                if "dict" in sec_ann and "list" not in sec_ann:
+                    second_arg = {"fastapi": "0.168.3"}
+                elif "map" in sec_name:
+                    second_arg = {"fastapi": "0.168.3"}
+
+            apply_kwargs: dict[str, Any] = {}
+            if "dry_run" in apply_sig.parameters:
+                apply_kwargs["dry_run"] = False
+            if "apply" in apply_sig.parameters:
+                apply_kwargs["apply"] = True
+
+            autofixer.apply_python_fixes(first_arg, second_arg, **apply_kwargs)
+            upgraded_text = req_path.read_text(encoding="utf-8")
+            self.assertIn("fastapi==0.168.3", upgraded_text, f"Expected fastapi==0.168.3, got: {upgraded_text!r}")
+            self.assertNotIn("fastapi==0.100.0", upgraded_text)
+
+            # Restore exact original requirements.txt bytes before cycle tests
+            req_path.write_bytes(original_req_bytes)
+
+            def _build_cycle_kwargs(verify_fn: Any) -> tuple[list[Any], dict[str, Any], list[Any]]:
+                cycle_sig = inspect.signature(autofixer.run_autofix_cycle)
+                params = cycle_sig.parameters
+                pos_args: list[Any] = []
+                kw: dict[str, Any] = {
+                    "apply": True,
+                    "skip_os": True,
+                    "skip_frontend": True,
+                    "verify_fn": verify_fn,
+                }
+                root_set = False
+                for candidate in ("repo_root", "root_dir", "project_root", "root", "base_dir"):
+                    if candidate in params:
+                        kw[candidate] = mock_repo
+                        root_set = True
+                        break
+                if not root_set:
+                    first_p = next(iter(params.values()), None)
+                    if first_p is not None and first_p.name not in kw:
+                        pos_args.append(mock_repo)
+
+                for status_key in ("status_file", "status_path"):
+                    if status_key in params:
+                        kw[status_key] = status_path
+                        break
+
+                for pname in params:
+                    pl = pname.lower()
+                    if "scan" in pl and any(tok in pl for tok in ("python", "py", "pip")):
+                        kw[pname] = lambda *a, **k: [dict(mock_py_finding)]
+
+                patches: list[Any] = []
+                for attr_name in dir(autofixer):
+                    al = attr_name.lower()
+                    if (
+                        ("scan" in al or "audit" in al or "check" in al or "query" in al)
+                        and any(tok in al for tok in ("python", "pip"))
+                        and not any(tok in al for tok in ("npm", "frontend", "node", "os", "apt"))
+                    ):
+                        attr_val = getattr(autofixer, attr_name, None)
+                        if callable(attr_val):
+                            ret_ann = str(inspect.signature(attr_val).return_annotation).lower()
+                            if "dict" in ret_ann and "list" not in ret_ann:
+                                mock_ret: Any = {
+                                    "vulnerabilities": [dict(mock_py_finding)],
+                                    "findings": [dict(mock_py_finding)],
+                                    "cves": [dict(mock_py_finding)],
+                                    "count": 1,
+                                }
+                            else:
+                                mock_ret = [dict(mock_py_finding)]
+                            patches.append(
+                                mock.patch.object(
+                                    autofixer,
+                                    attr_name,
+                                    side_effect=lambda *a, _ret=mock_ret, **k: _ret,
+                                )
+                            )
+                return pos_args, kw, patches
+
+            # (b) Automatic Rollback on failing verification gate
+            failing_verify = lambda *a, **k: {  # noqa: E731
+                "passed": False,
+                "backend_ok": False,
+                "frontend_ok": True,
+                "errors": ["simulated test failure"],
+            }
+            pos_rb, kw_rb, patches_rb = _build_cycle_kwargs(failing_verify)
+            with contextlib.ExitStack() as stack:
+                for p in patches_rb:
+                    stack.enter_context(p)
+                rb_result = autofixer.run_autofix_cycle(*pos_rb, **kw_rb)
+
+            self.assertIs(rb_result.get("rolled_back"), True, f"Expected rolled_back=True: {rb_result}")
+            self.assertEqual(rb_result.get("status"), "rolled_back", f"Expected status='rolled_back': {rb_result}")
+            self.assertEqual(
+                req_path.read_bytes(),
+                original_req_bytes,
+                "backend/requirements.txt MUST be restored byte-for-byte after automatic rollback",
+            )
+
+            # (c) Successful Patch Commit on passing verification gate
+            if status_path.exists():
+                status_path.unlink()
+            passing_verify = lambda *a, **k: {  # noqa: E731
+                "passed": True,
+                "backend_ok": True,
+                "frontend_ok": True,
+                "errors": [],
+            }
+            pos_ok, kw_ok, patches_ok = _build_cycle_kwargs(passing_verify)
+            with contextlib.ExitStack() as stack:
+                for p in patches_ok:
+                    stack.enter_context(p)
+                ok_result = autofixer.run_autofix_cycle(*pos_ok, **kw_ok)
+
+            self.assertIs(ok_result.get("rolled_back"), False, f"Expected rolled_back=False: {ok_result}")
+            self.assertEqual(ok_result.get("status"), "patched", f"Expected status='patched': {ok_result}")
+            self.assertIn("fastapi==0.168.3", req_path.read_text(encoding="utf-8"))
+
+            written_status_path = status_path
+            if not written_status_path.is_file() and ok_result.get("status_file"):
+                written_status_path = Path(str(ok_result["status_file"]))
+            self.assertTrue(
+                written_status_path.is_file(),
+                f"Expected status_file JSON to be written at {written_status_path}",
+            )
+            status_payload = json.loads(written_status_path.read_text(encoding="utf-8"))
+            self.assertIsInstance(status_payload, dict)
+            self.assertEqual(status_payload.get("status"), "patched")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
