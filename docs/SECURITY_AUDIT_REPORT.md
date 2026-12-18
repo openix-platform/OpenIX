@@ -2,21 +2,21 @@
 
 **Last Full Audit:** `2026-12-17`  
 **Audited Release:** `OpenIX v5.2.0` (Hardened Security Baseline)  
-**Audit Cadence:** Automated **Weekly CI** (every Sunday `02:00 UTC` via GitHub Actions) + on every `main` push  
-**Overall Security Posture:** **PASS — 0 Critical / 0 High / 0 Medium CVEs**
+**Audit Cadence:** Automated **Weekly CI** (every Sunday `02:00 UTC` via GitHub Actions) + on matching `main` pushes<br>
+**Reported result on the audit date:** **PASS — 0 Critical / 0 High / 0 Medium CVEs**
 
 ---
 
 ## 1. Automated Continuous Security Pipeline
 
-Every commit to `main` and every weekly scheduled run automatically executes four independent security gates:
+The table lists the configured workflows and dependency update schedule. For current results, use the [workflow history](https://github.com/openix-platform/OpenIX/actions) and the [dependency verification guide](CI_DEPENDENCIES.md).
 
 | Security Gate | Workflow File | Scope | Schedule |
 |---|---|---|---|
 | **CodeQL Security Analysis** | `.github/workflows/codeql.yml` | Python & JavaScript semantic SAST (SQLi, XSS, SSRF, RCE, path traversal) | Every push + weekly |
 | **OpenSSF Scorecard v2.6.0** | `.github/workflows/scorecard.yml` | Supply-chain security, branch protection, pinned dependencies, SARIF upload | Every push + weekly |
-| **Weekly CVE & SAST Audit** | `.github/workflows/weekly-security-audit.yml` | `pip-audit` (Python CVEs), `Bandit` (Python SAST), `npm audit` (Frontend CVEs) | Weekly (Sunday 02:00 UTC) + push |
-| **Dependabot Security Updates** | `.github/dependabot.yml` | Automated dependency vulnerability monitoring across `backend/` and `frontend/` | Continuous |
+| **Weekly CVE & SAST Audit** | `.github/workflows/weekly-security-audit.yml` | `pip-audit` (Python CVEs), `Bandit` (Python SAST), `npm audit` (Frontend CVEs) | Weekly (Sunday 02:00 UTC) + matching pushes |
+| **Dependabot Security Updates** | `.github/dependabot.yml` | Update proposals for Python, npm, GitHub Actions and Docker | Weekly |
 
 ---
 

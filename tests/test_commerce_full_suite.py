@@ -13,6 +13,7 @@ Safety invariants:
 """
 from __future__ import annotations
 
+import asyncio
 import atexit
 import concurrent.futures
 import datetime
@@ -91,8 +92,39 @@ def _sign_iyzico_webhook(secret: str, payload: dict[str, Any]) -> tuple[bytes, d
     return raw, {"X-IYZ-SIGNATURE-V3": sig, "Content-Type": "application/json"}
 
 
+class TestApplicationLifespan(unittest.IsolatedAsyncioTestCase):
+    async def test_startup_and_shutdown(self) -> None:
+        from unittest.mock import patch
+
+        started = set()
+        stopped = set()
+        ready = asyncio.Event()
+
+        async def worker():
+            name = asyncio.current_task().get_name()
+            started.add(name)
+            if len(started) == 2:
+                ready.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.add(name)
+
+        with (
+            patch.object(main, "init_db") as init,
+            patch.object(main, "_background_poller", worker),
+            patch.object(main, "daily_seo_ping_loop", worker),
+        ):
+            async with main.app.router.lifespan_context(main.app):
+                init.assert_called_once_with()
+                await asyncio.wait_for(ready.wait(), timeout=3)
+                self.assertEqual(started, {"switch-poller", "seo-pinger"})
+                self.assertFalse(stopped)
+            self.assertEqual(stopped, started)
+
+
 class TestOpenIXCommerceFullSuite(unittest.TestCase):
-    """20 mandatory integration scenarios for OpenIX Commerce, Payments, Provisioning, Dunning & MCP v2."""
+    """Integration scenarios for OpenIX Commerce, Payments, Provisioning, Dunning & MCP v2."""
 
     client: TestClient
     admin_user: dict[str, Any]

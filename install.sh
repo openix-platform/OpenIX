@@ -29,15 +29,26 @@ elif command -v podman >/dev/null 2>&1; then
   ENGINE="podman"
 else
   echo -e "${YELLOW}[!] Neither Docker nor Podman was found.${RESET}"
-  read -r -p "Install Docker automatically via get.docker.com? [Y/n]: " INSTALL_DOCKER
-  INSTALL_DOCKER="${INSTALL_DOCKER:-Y}"
-  if [[ "$INSTALL_DOCKER" =~ ^[Yy]$ ]]; then
-    curl -fsSL https://get.docker.com | sh
-    systemctl enable --now docker || true
-    ENGINE="docker"
-  else
-    echo -e "${RED}[x] Please install Docker or Podman first, then re-run ./install.sh${RESET}"
+  if (( EUID != 0 )); then
+    echo "Install Docker or Podman through your distribution's package manager first." >&2
     exit 1
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    ENGINE=docker
+  elif command -v dnf >/dev/null 2>&1; then
+    ENGINE=podman
+  else
+    echo "No supported package manager. Install Docker or Podman before continuing." >&2
+    exit 1
+  fi
+  read -r -p "Install ${ENGINE} from configured distribution repositories? [y/N]: " INSTALL_ENGINE
+  [[ "$INSTALL_ENGINE" =~ ^[Yy]$ ]] || exit 1
+  if [[ "$ENGINE" == docker ]]; then
+    apt-get update
+    apt-get install -y --no-install-recommends docker.io
+    systemctl enable --now docker
+  else
+    dnf -y --setopt='*.gpgcheck=1' install podman
   fi
 fi
 
