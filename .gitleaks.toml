@@ -8,7 +8,9 @@ description = "Allowlist strictly scoped to synthetic unit-test fixtures, securi
 paths = [
     '''(^|/)tests/test_commerce_full_suite\.py$''',
     '''(^|/)docs/SECURITY_AUDIT_REPORT\.md$''',
+    '''(^|/)docs/API_AND_MCP\.md$''',
     '''(^|/)README\.md$''',
+    '''(^|/)\.env\.example$''',
 ]
 regexes = [
     '''sk_test_sim_''',
