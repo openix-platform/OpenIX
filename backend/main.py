@@ -13,6 +13,8 @@ import re
 import secrets
 import sqlite3
 import urllib.parse
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
@@ -188,7 +190,24 @@ def _req_ip(request: Optional[Request]) -> str:
 JWT_SECRET = _load_or_create_jwt_secret()
 FRONTEND_DIST = Path(os.environ.get("OPENIX_FRONTEND_DIST", str(Path(__file__).resolve().parent.parent / "frontend" / "dist")))
 
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    init_db()
+    tasks = [
+        asyncio.create_task(_background_poller(), name="switch-poller"),
+        asyncio.create_task(daily_seo_ping_loop(), name="seo-pinger"),
+    ]
+    try:
+        yield
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 app = FastAPI(
+    lifespan=_lifespan,
     title="OpenIX API",
     description="Open-Source Internet Exchange Point (IXP) Management Platform — Real SNMP, MikroTik, Birdseye/Alice-LG Looking Glass, 4-Tier Statistics, PeeringDB, Admin-Toggleable RIPEstat Suite, IXP Health Check Grade A+, Multi-Tenant Commerce/Virtual POS/Provisioning/MCP v2, Automated LOA PDFs, Ultra-Performance SSR & 4/4 ARD Agentic Search Engine",
     version="5.2.0",
@@ -498,13 +517,6 @@ async def _background_poller() -> None:
                 await asyncio.to_thread(_record_switch_poll, sw_id)
         except Exception:
             pass
-
-
-@app.on_event("startup")
-async def _startup() -> None:
-    init_db()
-    asyncio.create_task(_background_poller())
-    asyncio.create_task(daily_seo_ping_loop())
 
 
 # ---------------------------------------------------------------------------
