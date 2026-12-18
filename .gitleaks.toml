@@ -1,0 +1,19 @@
+title = "OpenIX Gitleaks Secret Detection Policy"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allowlist strictly scoped to synthetic unit-test fixtures, security docs examples, and explicit placeholder tokens"
+paths = [
+    '''(^|/)tests/test_commerce_full_suite\.py$''',
+    '''(^|/)docs/SECURITY_AUDIT_REPORT\.md$''',
+    '''(^|/)README\.md$''',
+]
+regexes = [
+    '''sk_test_sim_''',
+    '''pk_test_sim_''',
+    '''whsec_test_''',
+    '''example''',
+    '''yourmail\.com''',
+]

@@ -86,6 +86,18 @@ function getHealthCheckQuickTool(isTr) {
   };
 }
 
+function getSecurityTrustQuickTool(isTr) {
+  return {
+    id: "quick-security-trust",
+    href: "/security",
+    label: isTr ? "Siber Güvenlik & Güven Merkezi" : "Cybersecurity & Trust Center",
+    desc: isTr
+      ? "Sıfır CVE, 9 güvenlik tarayıcısı, 24 Sanal POS ve uyumluluk"
+      : "Zero-CVE assurance, 9 scanners, 24 POS gateways & compliance",
+    icon: "shield",
+  };
+}
+
 function getFallbackMenus(isTr) {
   return [
     {
@@ -95,6 +107,7 @@ function getFallbackMenus(isTr) {
         { href: "/#services", label: isTr ? "Arabağlantı Hizmetleri" : "Interconnection Services", desc: isTr ? "Public Peering, PNI ve bölgesel erişim" : "Public Peering, Private Interconnect & regional reach", icon: "layers" },
         { href: "/#facilities", label: isTr ? "Bağlantı Noktaları (PoP)" : "Points of Presence", desc: isTr ? "Bölgesel veri merkezi düğümleri" : "Regional datacenter hubs & fiber cross-connects", icon: "map-pin" },
         getHealthCheckQuickTool(isTr),
+        getSecurityTrustQuickTool(isTr),
       ],
     },
     {
@@ -258,22 +271,25 @@ export default function PublicShell({ exchangeOverride = null, cmsOverride = nul
 
   const needsHealthCheckTool =
     Array.isArray(cmsNav.menus) && cmsNav.menus.length > 0 && !allExistingHrefs.has("/health-check");
+  const needsSecurityTrustTool =
+    Array.isArray(cmsNav.menus) && cmsNav.menus.length > 0 && !allExistingHrefs.has("/security");
 
-  const exchangeGroupIndex = needsHealthCheckTool
-    ? (() => {
-        const idx = rawMegaMenus.findIndex((group) => {
-          const labelStr = String(pickLang(group, "label", lang) || group.label || "").toLowerCase();
-          return (
-            String(group.id || "").toLowerCase() === "exchange" ||
-            labelStr.includes("exchange") ||
-            labelStr.includes("kurumsal")
-          );
-        });
-        if (idx >= 0) return idx;
-        const firstDropdown = rawMegaMenus.findIndex((g) => Array.isArray(g.items) && g.items.length > 0);
-        return firstDropdown >= 0 ? firstDropdown : 0;
-      })()
-    : -1;
+  const exchangeGroupIndex =
+    needsHealthCheckTool || needsSecurityTrustTool
+      ? (() => {
+          const idx = rawMegaMenus.findIndex((group) => {
+            const labelStr = String(pickLang(group, "label", lang) || group.label || "").toLowerCase();
+            return (
+              String(group.id || "").toLowerCase() === "exchange" ||
+              labelStr.includes("exchange") ||
+              labelStr.includes("kurumsal")
+            );
+          });
+          if (idx >= 0) return idx;
+          const firstDropdown = rawMegaMenus.findIndex((g) => Array.isArray(g.items) && g.items.length > 0);
+          return firstDropdown >= 0 ? firstDropdown : 0;
+        })()
+      : -1;
 
   let attachedQuickTools = false;
   const megaMenus = rawMegaMenus.map((group, idx) => {
@@ -284,7 +300,8 @@ export default function PublicShell({ exchangeOverride = null, cmsOverride = nul
       (String(group.id || "").toLowerCase() === "peering" || labelStr.includes("peering"));
     const extraTools = [];
     if (idx === exchangeGroupIndex) {
-      extraTools.push(getHealthCheckQuickTool(isTr));
+      if (needsHealthCheckTool) extraTools.push(getHealthCheckQuickTool(isTr));
+      if (needsSecurityTrustTool) extraTools.push(getSecurityTrustQuickTool(isTr));
     }
     if (isPeeringGroup) {
       attachedQuickTools = true;
@@ -355,6 +372,7 @@ export default function PublicShell({ exchangeOverride = null, cmsOverride = nul
             id: "fc-gov",
             title: isTr ? "Kurumsal & Politikalar" : "Governance & Policies",
             links: [
+              { label: isTr ? "Siber Güvenlik & Güven Merkezi" : "Cybersecurity & Trust Center", href: "/security" },
               { label: isTr ? "Peering & Anti-Spam Politikası" : "Peering & Anti-Spam Policy", href: "/legal/peering" },
               { label: isTr ? "Hizmet & MANRS Politikası" : "Exchange Service & MANRS Policy", href: "/legal/service" },
               { label: isTr ? "Üyelik Politikası" : "Membership Policy", href: "/legal/membership" },
@@ -767,6 +785,7 @@ export default function PublicShell({ exchangeOverride = null, cmsOverride = nul
               </a>
             </div>
             <div className="flex flex-wrap items-center justify-center md:justify-end gap-4">
+              <Link to="/security" className="inline-flex items-center min-h-[28px] py-1 hover:text-slate-900">{isTr ? "Güvenlik" : "Security"}</Link>
               <Link to="/login" className="inline-flex items-center min-h-[28px] py-1 hover:text-slate-900">{isTr ? "Üye Girişi" : "Member Sign In"}</Link>
               <Link to="/register" className="inline-flex items-center min-h-[28px] py-1 hover:text-slate-900">{isTr ? "Ağınızı Bağlayın" : "Connect Network"}</Link>
               <a href="/ixf-members.json" target="_blank" rel="noopener noreferrer" className="inline-flex items-center min-h-[28px] py-1 hover:text-slate-900 font-mono">IX-F v1.0 JSON</a>

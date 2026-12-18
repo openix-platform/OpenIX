@@ -47,6 +47,7 @@ const FacilitiesPage = lazy(() => import("./pages/FacilitiesPage"));
 const VlansPage = lazy(() => import("./pages/VlansPage"));
 const AuditLogsPage = lazy(() => import("./pages/AuditLogsPage"));
 const HealthCheckPage = lazy(() => import("./pages/HealthCheckPage"));
+const SecurityTrustPage = lazy(() => import("./pages/SecurityTrustPage"));
 const CommerceStorePage = lazy(() => import("./pages/CommerceStorePage"));
 const AdminCommercePage = lazy(() => import("./pages/AdminCommercePage"));
 
@@ -210,9 +211,10 @@ export default function App() {
             <Route path="/u/:slug" element={<PublicProfilePage />} />
             <Route path="/docs/peeringdb-setup" element={<PeeringDbGuidePage />} />
 
-            {/* Public Themed Policy Suite (for unauthenticated Register/Login footer links) */}
+            {/* Public Themed Policy Suite & Cybersecurity Trust Center */}
             <Route path="/legal" element={<Navigate to="/legal/peering" replace />} />
             <Route path="/legal/:slug" element={<PoliciesPage publicStandalone />} />
+            <Route path="/security" element={<SecurityTrustPage />} />
 
             {!setupStatus.setup_completed ? (
               <Route path="*" element={<Navigate to="/setup" replace />} />
