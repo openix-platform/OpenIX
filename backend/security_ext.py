@@ -41,7 +41,7 @@ def verify_totp(secret: str, code: str, window: int = 1) -> bool:
     now_step = int(time.time() // 30)
     for delta in range(-window, window + 1):
         try:
-            if secrets.compare_digest(_totp_at(secret, now_step + delta), clean):
+            if secrets.compare_digest(_totp_at(secret, now_step + delta).encode("utf-8"), clean.encode("utf-8")):
                 return True
         except Exception:
             return False

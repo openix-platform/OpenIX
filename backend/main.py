@@ -62,6 +62,7 @@ from ix_provisioning import build_provisioning_router
 from dunning_engine import build_dunning_router
 from mcp_bridge_v2 import build_mcp_v2_router
 from community_hub import build_community_router
+from bruteforce_engine import build_bruteforce_router, check_ip_waf_or_block, record_auth_security_event
 from router_fingerprint import (
     ROUTER_VENDORS,
     classify_vendor_text,
@@ -192,7 +193,7 @@ FRONTEND_DIST = Path(os.environ.get("OPENIX_FRONTEND_DIST", str(Path(__file__).r
 app = FastAPI(
     title="OpenIX API",
     description="Open-Source Internet Exchange Point (IXP) Management Platform — Real SNMP, MikroTik, Birdseye/Alice-LG Looking Glass, 4-Tier Statistics, PeeringDB, Admin-Toggleable RIPEstat Suite, IXP Health Check Grade A+, Multi-Tenant Commerce/Virtual POS/Provisioning/MCP v2, Automated LOA PDFs, Ultra-Performance SSR & 4/4 ARD Agentic Search Engine",
-    version="5.3.0",
+    version="5.4.0",
 )
 
 app.add_middleware(GZipMiddleware, minimum_size=512, compresslevel=6)
@@ -1063,7 +1064,7 @@ class SettingsUpdateIn(BaseModel):
 
 @app.api_route("/api/v1/health", methods=["GET", "HEAD"])
 def health():
-    return {"ok": True, "service": "openix", "version": "5.3.0", "mode": "real-production"}
+    return {"ok": True, "service": "openix", "version": "5.4.0", "mode": "real-production"}
 
 
 @app.get("/api/v1/security/status")
@@ -1389,12 +1390,20 @@ def register_user(body: RegisterIn):
 
 
 @app.post("/api/v1/auth/forgot-password")
-def forgot_password(body: ForgotPasswordIn):
+def forgot_password(body: ForgotPasswordIn, request: Request):
+    ip = _req_ip(request)
+    ua = request.headers.get("user-agent", "")
+    waf_st = check_ip_waf_or_block(ip)
+    if waf_st.get("blocked"):
+        raise HTTPException(403, "IP temporarily blocked due to suspicious authentication activity.")
+    if waf_st.get("waf_challenge"):
+        return JSONResponse(status_code=429, content={"detail": "OpenIX WAF security verification required.", "waf_challenge": True, "ip": ip, "until": waf_st.get("until")})
     conn = get_conn()
     try:
         email = body.email.strip().lower()
         user = conn.execute("SELECT * FROM users WHERE LOWER(email)=LOWER(?)", (email,)).fetchone()
         if not user:
+            record_auth_security_event(ip, email, False, "password_reset", ua, "/api/v1/auth/forgot-password")
             return {"ok": True, "message": "If an account exists for this email, a 6-digit reset code has been sent."}
         s = get_settings_dict(conn)
         code = "".join(str(secrets.randbelow(10)) for _ in range(6))
@@ -1405,6 +1414,7 @@ def forgot_password(body: ForgotPasswordIn):
             (user["id"], email, code, exp, now.isoformat()),
         )
         conn.commit()
+        record_auth_security_event(ip, email, True, "password_reset", ua, "/api/v1/auth/forgot-password", target_user_email=user["email"], target_user_name=user["full_name"] or "")
         if s.get("mail_provider", "none") == "none":
             raise HTTPException(400, "No outbound Mail/SMTP provider is configured in Site Settings yet.")
         subj, txt, html = render_email_template(s, "reset", {"name": user["full_name"], "email": email, "code": code})
@@ -1485,17 +1495,48 @@ def login(body: LoginIn, request: Request):
                            ORDER BY CASE WHEN LOWER(username)=LOWER(?) THEN 0 ELSE 1 END, id ASC LIMIT 1""",
                         (norm_u, asn_num, norm_u),
                     ).fetchone()
+        xff = request.headers.get("x-forwarded-for", "")
+        ip = xff.split(",")[0].strip() if xff else (request.client.host if request.client else "127.0.0.1")
+        ua = request.headers.get("user-agent", "")
+        waf_st = check_ip_waf_or_block(ip)
+        if waf_st.get("blocked"):
+            raise HTTPException(403, "Your IP address is temporarily blocked due to confirmed brute-force activity.")
+        if waf_st.get("waf_challenge"):
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "detail": "OpenIX WAF Security Verification required before signing in.",
+                    "waf_challenge": True,
+                    "ip": ip,
+                    "until": waf_st.get("until"),
+                },
+            )
         # Only skip CAPTCHA during 2FA step-2 if the target user ACTUALLY has totp_enabled OR email_2fa_enabled AND totp_code is non-empty
         email_2fa_on = bool(user and ("email_2fa_enabled" in user.keys()) and user["email_2fa_enabled"] == 1)
         is_2fa_step2 = bool(user and (user["totp_enabled"] == 1 or email_2fa_on) and body.totp_code.strip())
         already_verified = bool(getattr(request.state, "captcha_verified", False))
         if bool(s.get("login_captcha_enabled", True)) and not is_2fa_step2 and not already_verified:
             if not verify_captcha(body.captcha_token, body.captcha_answer):
+                record_auth_security_event(
+                    ip, identifier, bool(user), "invalid_captcha", ua, "/api/v1/auth/login",
+                    target_user_email=user["email"] if user else "", target_user_name=(user["full_name"] or "") if user else "",
+                )
                 raise HTTPException(400, "Invalid or expired security CAPTCHA code.")
-            xff = request.headers.get("x-forwarded-for", "")
-            ip = xff.split(",")[0].strip() if xff else (request.client.host if request.client else "127.0.0.1")
             unlock_ip_captcha(ip)
         if not user or not _verify_password(body.password, user["password_hash"]):
+            bf_res = record_auth_security_event(
+                ip, identifier, bool(user), "failed_login", ua, "/api/v1/auth/login",
+                target_user_email=user["email"] if user else "", target_user_name=(user["full_name"] or "") if user else "",
+            )
+            if bf_res.get("waf_triggered"):
+                return JSONResponse(
+                    status_code=429,
+                    content={
+                        "detail": "Too many failed sign-in attempts. OpenIX WAF verification is now required.",
+                        "waf_challenge": True,
+                        "ip": ip,
+                    },
+                )
             raise HTTPException(401, "Invalid email/username or password.")
         if body.admin_portal and user["role"] not in ("admin", "staff"):
             raise HTTPException(403, "This endpoint is restricted to Exchange Administrators and NOC Staff.")
@@ -4799,6 +4840,7 @@ app.include_router(build_provisioning_router(require_user, require_admin))
 app.include_router(build_dunning_router(require_admin))
 app.include_router(build_mcp_v2_router(require_user, require_admin))
 app.include_router(build_community_router(require_user, optional_user, require_admin))
+app.include_router(build_bruteforce_router(require_admin))
 
 
 # ---------------------------------------------------------------------------

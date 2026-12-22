@@ -52,6 +52,8 @@ const HealthCheckPage = lazy(() => import("./pages/HealthCheckPage"));
 const SecurityTrustPage = lazy(() => import("./pages/SecurityTrustPage"));
 const CommerceStorePage = lazy(() => import("./pages/CommerceStorePage"));
 const AdminCommercePage = lazy(() => import("./pages/AdminCommercePage"));
+const AdminSecurityCenterPage = lazy(() => import("./pages/AdminSecurityCenterPage"));
+const WafChallengeOverlay = lazy(() => import("./components/WafChallengeOverlay"));
 
 /**
  * Server-verified authentication gate.
@@ -247,6 +249,7 @@ export default function App() {
                   <Route path="tickets" element={<TicketsPage />} />
                   <Route path="ai-studio" element={<AdminAiStudioPage />} />
                   <Route path="users" element={<AdminUsersPage />} />
+                  <Route path="security-center" element={<AdminSecurityCenterPage />} />
                   <Route path="updates" element={<AdminUpdatesPage />} />
                   <Route path="audit-logs" element={<AuditLogsPage />} />
                   <Route path="guide" element={<AdminGuidePage />} />
@@ -300,6 +303,7 @@ export default function App() {
               </>
             )}
             </Routes>
+            <WafChallengeOverlay />
           </Suspense>
         </BrowserRouter>
       </AlertProvider>

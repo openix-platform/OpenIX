@@ -2873,7 +2873,7 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
 
         return {
             "status": "verified",
-            "version": "5.3.0",
+            "version": "5.4.0",
             "zero_cve": {
                 "backend_cves": backend_cves,
                 "frontend_cves": frontend_cves,

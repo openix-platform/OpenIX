@@ -14,9 +14,17 @@ from pydantic import BaseModel
 
 from database import get_conn, get_settings_dict, record_audit, set_setting
 
-CURRENT_VERSION = "5.3.0"
+CURRENT_VERSION = "5.4.0"
 
 MODULAR_PACKAGES = [
+    {
+        "id": "v5_4_bruteforce_waf_abuse",
+        "name": "Brute-Force Defense, Interactive WAF CAPTCHA Wall & Automated ISP Abuse Reporting",
+        "version": "5.4.0",
+        "category": "Cybersecurity & WAF",
+        "description": "Admin-configurable brute-force protection (auto/custom thresholds) with modern auto-saving switchers, live paginated Security Center tracking attacks on existing vs non-existent accounts, GeoIP/ISP/ASN enrichment, interactive WAF CAPTCHA wall for confirmed attacker IPs, rich tabulated user security email alerts (wrong password, 20+ brute-force warning, password reset), one-click/auto ISP Abuse report dispatch, and full UTF-8/non-ASCII CAPTCHA hardening.",
+        "default_enabled": True,
+    },
     {
         "id": "v5_3_community_discover_stories",
         "name": "PeeringDB-Style Profile Privacy, Discover Feed, Friends & 24h Stories",
