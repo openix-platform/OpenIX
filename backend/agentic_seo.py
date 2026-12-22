@@ -122,6 +122,19 @@ def _load_public_snapshot() -> dict[str, Any]:
         except Exception:
             public_profiles = []
 
+        # Public Discover community posts (SEO single-post URLs)
+        community_posts = []
+        try:
+            community_posts = [
+                dict(r)
+                for r in conn.execute(
+                    """SELECT slug, title, card_type, updated_at, created_at
+                       FROM community_posts WHERE visibility='discover' ORDER BY id DESC LIMIT 500"""
+                ).fetchall()
+            ]
+        except Exception:
+            community_posts = []
+
         # Speed Test enabled nodes
         st_nodes = []
         try:
@@ -245,6 +258,7 @@ def _load_public_snapshot() -> dict[str, Any]:
             "facilities": facilities,
             "cms_pages": cms_pages,
             "public_profiles": public_profiles,
+            "community_posts": community_posts,
             "st_nodes": st_nodes,
         }
         _BOOT_CACHE["snap"] = (now, snap)
@@ -332,6 +346,14 @@ def build_ssr_spa_html(raw_html: str, request: Request, full_path: str = "") -> 
                 page_title = f"{matched.get('shortname') or matched.get('name')} (AS{matched['asn']}) — {ixp_short}"
             else:
                 page_title = f"Member Network Detail — {ixp_short}"
+        elif clean_path.startswith("/post/"):
+            pslug = clean_path[len("/post/"):].strip("/")
+            matched_post = next((p for p in snap.get("community_posts", []) if p.get("slug") == pslug), None)
+            if matched_post:
+                ptype = "Duyuru" if matched_post.get("card_type") == "announcement" else "Bilgilendirme"
+                page_title = f"{matched_post.get('title')} ({ptype}) — {ixp_short}"
+            else:
+                page_title = f"Community Post — {ixp_short}"
         else:
             page_title = base_title
     custom_admin_path = "/" + str(s.get("admin_login_path") or "").strip().lstrip("/")
@@ -589,6 +611,7 @@ def build_agentic_seo_router() -> APIRouter:
             "Allow: /legal/",
             "Allow: /p/",
             "Allow: /u/",
+            "Allow: /post/",
             "Allow: /docs/peeringdb-setup",
             "Allow: /ixf-members.json",
             "Allow: /llms.txt",
@@ -793,7 +816,7 @@ def build_agentic_seo_router() -> APIRouter:
             "protocol": "a2a+mcp",
             "name": f"{ixp_name} Agentic IXP Gateway",
             "short_name": ixp_short,
-            "version": "5.2.0",
+            "version": "5.3.0",
             "url": origin,
             "description": f"Carrier-neutral Internet Exchange Point ({stats['members_count']} active ASNs, {stats['total_capacity_gbps']} Gbps capacity). Provides live BGP Looking Glass, RPKI ROA validation, Speed Test & Route Tracing, Euro-IX IX-F v1.0 JSON member directory, and authenticated MCP JSON-RPC 2.0 administration.",
             "provider": {
@@ -919,6 +942,11 @@ def build_agentic_seo_router() -> APIRouter:
             if slug:
                 lm = str(prof.get("updated_at") or today)[:10]
                 urls.append((f"/u/{quote(slug)}", "0.7", "weekly", lm, True))
+        for cp in snap.get("community_posts", []):
+            cslug = str(cp.get("slug") or "").strip("/")
+            if cslug:
+                lm = str(cp.get("updated_at") or cp.get("created_at") or today)[:10]
+                urls.append((f"/post/{quote(cslug)}", "0.75", "weekly", lm, False))
 
         xml_items = []
         for path, prio, freq, lastmod, multilingual in urls:

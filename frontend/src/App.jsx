@@ -36,6 +36,8 @@ const EmbedMemberGraphPage = lazy(() => import("./pages/EmbedMemberGraphPage"));
 const PageBuilderPage = lazy(() => import("./pages/PageBuilderPage"));
 const CmsPublicPage = lazy(() => import("./pages/CmsPublicPage"));
 const PublicProfilePage = lazy(() => import("./pages/PublicProfilePage"));
+const DiscoverPage = lazy(() => import("./pages/DiscoverPage"));
+const PostDetailPage = lazy(() => import("./pages/PostDetailPage"));
 const ContractsPage = lazy(() => import("./pages/ContractsPage"));
 const AdminContractsPage = lazy(() => import("./pages/AdminContractsPage"));
 const AdminAiStudioPage = lazy(() => import("./pages/AdminAiStudioPage"));
@@ -209,6 +211,7 @@ export default function App() {
             {/* Public CMS Pages, Member Network Cards & PeeringDB Setup Guide */}
             <Route path="/p/:slug" element={<CmsPublicPage />} />
             <Route path="/u/:slug" element={<PublicProfilePage />} />
+            <Route path="/post/:slug" element={<PostDetailPage />} />
             <Route path="/docs/peeringdb-setup" element={<PeeringDbGuidePage />} />
 
             {/* Public Themed Policy Suite & Cybersecurity Trust Center */}
@@ -274,6 +277,7 @@ export default function App() {
                   }
                 >
                   <Route path="/portal" element={<DashboardPage />} />
+                  <Route path="/discover" element={<DiscoverPage />} />
                   <Route path="/members" element={<MembersPage />} />
                   <Route path="/members/:id" element={<MemberDetailPage />} />
                   <Route path="/graphs" element={<GraphsPage />} />

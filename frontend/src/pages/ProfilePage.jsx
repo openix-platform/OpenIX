@@ -31,16 +31,34 @@ import { useAlerts } from "../lib/alerts";
 import { useI18n } from "../lib/i18n";
 
 const VISIBILITY_SWITCHES = [
-  { k: "show_cover", label: "Cover Banner (Image / GIF / MP4)" },
-  { k: "show_avatar", label: "Operator Avatar" },
-  { k: "show_company_logo", label: "Company Logo" },
-  { k: "show_bio", label: "Tagline & Network Bio" },
-  { k: "show_asns", label: "Authorized ASNs" },
-  { k: "show_traffic_graph", label: "Live Network Traffic Graph" },
-  { k: "show_peering_info", label: "Peering Policy, Port Speed & MANRS" },
-  { k: "show_contact_email", label: "Operator Contact Email" },
-  { k: "show_website", label: "Organization Website" },
-  { k: "show_location", label: "Location / PoP" },
+  { k: "show_cover", label: "Cover Banner (Image / GIF / MP4)", def: true },
+  { k: "show_avatar", label: "Operator Avatar", def: true },
+  { k: "show_company_logo", label: "Company Logo", def: true },
+  { k: "show_bio", label: "Tagline & Network Bio", def: true },
+  { k: "show_asns", label: "Authorized ASNs", def: true },
+  { k: "show_traffic_graph", label: "Live Network Traffic Graph", def: true },
+  { k: "show_peering_info", label: "Peering Policy, Port Speed & MANRS", def: true },
+  { k: "show_location", label: "Location / PoP", def: true },
+  { k: "show_ix_connections", label: "IX Connections Table", def: true },
+  // Contact & social default to HIDDEN (false)
+  { k: "show_contact_email", label: "Primary Account Email", def: false },
+  { k: "show_noc_email", label: "NOC Email", def: false },
+  { k: "show_peering_email", label: "Peering Email", def: false },
+  { k: "show_abuse_email", label: "Abuse Email", def: false },
+  { k: "show_phone", label: "Phone Number", def: false },
+  { k: "show_website", label: "Organization Website", def: false },
+  { k: "show_looking_glass", label: "Looking Glass URL", def: false },
+  { k: "show_social_links", label: "Social Media Accounts", def: false },
+];
+
+const SOCIAL_FIELDS = [
+  { k: "linkedin", label: "LinkedIn", ph: "https://linkedin.com/company/..." },
+  { k: "x", label: "X / Twitter", ph: "https://x.com/..." },
+  { k: "github", label: "GitHub", ph: "https://github.com/..." },
+  { k: "telegram", label: "Telegram", ph: "@channel or https://t.me/..." },
+  { k: "instagram", label: "Instagram", ph: "https://instagram.com/..." },
+  { k: "youtube", label: "YouTube", ph: "https://youtube.com/@..." },
+  { k: "discord", label: "Discord", ph: "https://discord.gg/..." },
 ];
 
 export default function ProfilePage() {
@@ -247,6 +265,9 @@ export default function ProfilePage() {
         profile_website: profile.profile_website || "",
         profile_location: profile.profile_location || "",
         profile_visibility: profile.profile_visibility || {},
+        contact_details: profile.contact_details || {},
+        social_links: profile.social_links || {},
+        ix_connections: profile.ix_connections || [],
         legal_tax_id: profile.legal_tax_id || "",
         legal_address: profile.legal_address || "",
         legal_signatory_name: profile.legal_signatory_name || "",
@@ -879,9 +900,10 @@ export default function ProfilePage() {
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
               {VISIBILITY_SWITCHES.map((item) => {
-                const on = profile.profile_visibility?.[item.k] !== false;
+                const rawVal = profile.profile_visibility?.[item.k];
+                const on = rawVal === undefined ? Boolean(item.def) : Boolean(rawVal);
                 return (
                   <label
                     key={item.k}
@@ -904,6 +926,182 @@ export default function ProfilePage() {
                   </label>
                 );
               })}
+            </div>
+          </div>
+
+          {/* PeeringDB-style Extra Contact Details */}
+          <div className="space-y-3 pt-3 border-t border-slate-100">
+            <div className="font-bold text-slate-900 flex items-center gap-1.5">
+              <Mail className="h-4 w-4 text-sky-600" /> PeeringDB-Style Contact Details (Hidden by default until toggled ON above)
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {[
+                { k: "noc_email", label: "NOC Email", ph: "noc@example.net" },
+                { k: "peering_email", label: "Peering Email", ph: "peering@example.net" },
+                { k: "abuse_email", label: "Abuse Email", ph: "abuse@example.net" },
+                { k: "phone", label: "Public / NOC Phone", ph: "+1 555 0100" },
+                { k: "looking_glass_url", label: "Looking Glass URL", ph: "https://lg.example.net" },
+              ].map((f) => (
+                <div key={f.k}>
+                  <label className="block font-semibold text-slate-700 mb-1">{f.label}</label>
+                  <input
+                    value={profile.contact_details?.[f.k] || ""}
+                    onChange={(e) =>
+                      setProfile({
+                        ...profile,
+                        contact_details: { ...(profile.contact_details || {}), [f.k]: e.target.value },
+                      })
+                    }
+                    placeholder={f.ph}
+                    className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Social Media Accounts */}
+          <div className="space-y-3 pt-3 border-t border-slate-100">
+            <div className="font-bold text-slate-900 flex items-center gap-1.5">
+              <Globe className="h-4 w-4 text-sky-600" /> Social Media Accounts (Hidden by default until toggled ON above)
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {SOCIAL_FIELDS.map((f) => (
+                <div key={f.k}>
+                  <label className="block font-semibold text-slate-700 mb-1">{f.label}</label>
+                  <input
+                    value={profile.social_links?.[f.k] || ""}
+                    onChange={(e) =>
+                      setProfile({
+                        ...profile,
+                        social_links: { ...(profile.social_links || {}), [f.k]: e.target.value },
+                      })
+                    }
+                    placeholder={f.ph}
+                    className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* PeeringDB-style IX Connections Manager */}
+          <div className="space-y-3 pt-3 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                <Server className="h-4 w-4 text-sky-600" /> Public Peering IX Connections (Local VER-IX visible by default)
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = [
+                    ...(profile.ix_connections || []),
+                    {
+                      id: `ix-${Date.now()}`,
+                      name: "",
+                      asn: profile.active_asn || "",
+                      ipv4: "",
+                      ipv6: "",
+                      speed_mbps: 10000,
+                      rs_client: true,
+                      country: "",
+                      is_local_ix: false,
+                      visible: true,
+                    },
+                  ];
+                  setProfile({ ...profile, ix_connections: next });
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 px-2.5 py-1.5 font-semibold text-slate-700"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add IX Connection
+              </button>
+            </div>
+            <div className="space-y-2">
+              {(profile.ix_connections || []).map((ix, idx) => (
+                <div
+                  key={ix.id || idx}
+                  className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center rounded-lg border border-slate-200 bg-slate-50/60 p-2.5"
+                >
+                  <input
+                    value={ix.name || ""}
+                    disabled={ix.is_local_ix}
+                    onChange={(e) => {
+                      const next = [...(profile.ix_connections || [])];
+                      next[idx] = { ...ix, name: e.target.value };
+                      setProfile({ ...profile, ix_connections: next });
+                    }}
+                    placeholder="IX Name (e.g. DE-CIX)"
+                    className="sm:col-span-3 h-8 rounded border border-slate-200 bg-white px-2 disabled:opacity-70"
+                  />
+                  <input
+                    value={ix.ipv4 || ""}
+                    disabled={ix.is_local_ix}
+                    onChange={(e) => {
+                      const next = [...(profile.ix_connections || [])];
+                      next[idx] = { ...ix, ipv4: e.target.value };
+                      setProfile({ ...profile, ix_connections: next });
+                    }}
+                    placeholder="IPv4"
+                    className="sm:col-span-2 h-8 rounded border border-slate-200 bg-white px-2 font-mono disabled:opacity-70"
+                  />
+                  <input
+                    value={ix.ipv6 || ""}
+                    disabled={ix.is_local_ix}
+                    onChange={(e) => {
+                      const next = [...(profile.ix_connections || [])];
+                      next[idx] = { ...ix, ipv6: e.target.value };
+                      setProfile({ ...profile, ix_connections: next });
+                    }}
+                    placeholder="IPv6"
+                    className="sm:col-span-3 h-8 rounded border border-slate-200 bg-white px-2 font-mono disabled:opacity-70"
+                  />
+                  <input
+                    type="number"
+                    value={ix.speed_mbps || ""}
+                    disabled={ix.is_local_ix}
+                    onChange={(e) => {
+                      const next = [...(profile.ix_connections || [])];
+                      next[idx] = { ...ix, speed_mbps: Number(e.target.value) || 0 };
+                      setProfile({ ...profile, ix_connections: next });
+                    }}
+                    placeholder="Mbps"
+                    className="sm:col-span-2 h-8 rounded border border-slate-200 bg-white px-2 font-mono disabled:opacity-70"
+                  />
+                  <div className="sm:col-span-2 flex items-center justify-end gap-2">
+                    <label className="inline-flex items-center gap-1 cursor-pointer text-[11px] font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={ix.visible !== false}
+                        onChange={(e) => {
+                          const next = [...(profile.ix_connections || [])];
+                          next[idx] = { ...ix, visible: e.target.checked };
+                          setProfile({ ...profile, ix_connections: next });
+                        }}
+                        className="accent-emerald-600"
+                      />
+                      Show
+                    </label>
+                    {!ix.is_local_ix && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = (profile.ix_connections || []).filter((_, i) => i !== idx);
+                          setProfile({ ...profile, ix_connections: next });
+                        }}
+                        className="text-slate-400 hover:text-red-600 p-1"
+                        title="Remove"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {(!profile.ix_connections || profile.ix_connections.length === 0) && (
+                <div className="text-[11px] text-slate-400">
+                  Link your ASN above to auto-populate your local exchange connection, or click &quot;Add IX Connection&quot;.
+                </div>
+              )}
             </div>
           </div>
         </section>

@@ -84,6 +84,9 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
                 ("legal_signatory_title", "TEXT DEFAULT ''"),
                 ("as_set", "TEXT DEFAULT ''"),
                 ("email_2fa_enabled", "INTEGER DEFAULT 0"),
+                ("contact_details_json", "TEXT DEFAULT '{}'"),
+                ("social_links_json", "TEXT DEFAULT '{}'"),
+                ("ix_connections_json", "TEXT DEFAULT '[]'"),
             ]
             for col, spec in migrations:
                 if col not in existing:
@@ -138,10 +141,110 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
         "show_asns": True,
         "show_traffic_graph": True,
         "show_peering_info": True,
-        "show_contact_email": True,
-        "show_website": True,
+        # Contact & social visibility default to HIDDEN per privacy-by-default requirement
+        "show_contact_email": False,
+        "show_noc_email": False,
+        "show_peering_email": False,
+        "show_abuse_email": False,
+        "show_phone": False,
+        "show_website": False,
+        "show_looking_glass": False,
+        "show_social_links": False,
         "show_location": True,
+        # IX connections section visible by default (local VER-IX entry active/visible)
+        "show_ix_connections": True,
+        "show_posts": True,
     }
+
+    DEFAULT_CONTACT_DETAILS = {
+        "noc_email": "",
+        "peering_email": "",
+        "abuse_email": "",
+        "phone": "",
+        "looking_glass_url": "",
+    }
+
+    DEFAULT_SOCIAL_LINKS = {
+        "linkedin": "",
+        "x": "",
+        "github": "",
+        "telegram": "",
+        "instagram": "",
+        "youtube": "",
+        "discord": "",
+    }
+
+    def _safe_http_url(val: str) -> str:
+        v = (val or "").strip()[:300]
+        if not v:
+            return ""
+        if re.match(r"^https?://", v, re.IGNORECASE):
+            return v
+        return f"https://{v}"
+
+    def _build_local_ix_connection(conn, s: dict[str, Any], active_asn: Optional[int]) -> Optional[dict[str, Any]]:
+        if not active_asn:
+            return None
+        mrow = conn.execute(
+            """SELECT asn, name, shortname, ipv4, ipv6, port_speed_mbps, rs_client, country, status
+               FROM members WHERE asn=? LIMIT 1""",
+            (int(active_asn),),
+        ).fetchone()
+        if not mrow:
+            return None
+        ix_name = (s.get("ixp_shortname") or s.get("ixp_name") or "VER-IX").strip()
+        return {
+            "id": f"local-ix-{active_asn}",
+            "name": ix_name,
+            "full_name": (s.get("ixp_name") or ix_name).strip(),
+            "asn": int(mrow["asn"]),
+            "ipv4": mrow["ipv4"] or "",
+            "ipv6": mrow["ipv6"] or "",
+            "speed_mbps": int(mrow["port_speed_mbps"] or 0),
+            "rs_client": bool(mrow["rs_client"]),
+            "country": (s.get("country") or mrow["country"] or "").strip(),
+            "is_local_ix": True,
+            "visible": True,
+        }
+
+    def _merge_ix_connections(conn, s: dict[str, Any], active_asn: Optional[int], raw_json: str) -> list[dict[str, Any]]:
+        try:
+            saved = json.loads(raw_json or "[]")
+            if not isinstance(saved, list):
+                saved = []
+        except Exception:
+            saved = []
+        out: list[dict[str, Any]] = []
+        local_entry = _build_local_ix_connection(conn, s, active_asn)
+        local_saved_vis = None
+        for item in saved:
+            if not isinstance(item, dict):
+                continue
+            if item.get("is_local_ix") or str(item.get("id") or "").startswith("local-ix-"):
+                if "visible" in item:
+                    local_saved_vis = bool(item["visible"])
+                continue
+            name = str(item.get("name") or "").strip()[:120]
+            if not name:
+                continue
+            out.append({
+                "id": str(item.get("id") or f"ix-{secrets.token_hex(4)}")[:40],
+                "name": name,
+                "full_name": str(item.get("full_name") or name).strip()[:160],
+                "asn": int(item["asn"]) if str(item.get("asn") or "").isdigit() else active_asn,
+                "ipv4": str(item.get("ipv4") or "").strip()[:60],
+                "ipv6": str(item.get("ipv6") or "").strip()[:80],
+                "speed_mbps": int(item.get("speed_mbps") or 0) if str(item.get("speed_mbps") or "0").isdigit() else 0,
+                "rs_client": bool(item.get("rs_client", False)),
+                "country": str(item.get("country") or "").strip()[:4].upper(),
+                "is_local_ix": False,
+                "visible": bool(item.get("visible", True)),
+            })
+        if local_entry is not None:
+            if local_saved_vis is not None:
+                local_entry["visible"] = local_saved_vis
+            out.insert(0, local_entry)
+        return out
 
     class ProfileUpdateIn(BaseModel):
         full_name: Optional[str] = None
@@ -157,6 +260,9 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
         profile_website: Optional[str] = None
         profile_location: Optional[str] = None
         profile_visibility: Optional[dict[str, bool]] = None
+        contact_details: Optional[dict[str, Any]] = None
+        social_links: Optional[dict[str, Any]] = None
+        ix_connections: Optional[list[dict[str, Any]]] = None
         legal_tax_id: Optional[str] = None
         legal_address: Optional[str] = None
         legal_signatory_name: Optional[str] = None
@@ -168,11 +274,13 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
     def get_profile(user=Depends(require_user)):
         conn = get_conn()
         try:
+            s = get_settings_dict(conn)
             row = conn.execute(
                 """SELECT id, email, full_name, role, auth_provider, peeringdb_asns, totp_enabled, email_2fa_enabled,
                           avatar_url, company_name, company_logo_url, company_logo_dark_url, noc_phone, active_asn,
                           notify_prefs_json, public_profile_enabled, public_slug, cover_media_url, cover_media_type,
                           profile_bio, profile_tagline, profile_website, profile_location, profile_visibility_json,
+                          contact_details_json, social_links_json, ix_connections_json,
                           legal_tax_id, legal_address, legal_signatory_name, legal_signatory_title, as_set, created_at
                    FROM users WHERE id=?""",
                 (int(user["sub"]),),
@@ -193,6 +301,20 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
                 d["profile_visibility"] = {**DEFAULT_PROFILE_VISIBILITY, **(vis if isinstance(vis, dict) else {})}
             except Exception:
                 d["profile_visibility"] = dict(DEFAULT_PROFILE_VISIBILITY)
+            try:
+                cd = json.loads(d.get("contact_details_json") or "{}")
+                d["contact_details"] = {**DEFAULT_CONTACT_DETAILS, **(cd if isinstance(cd, dict) else {})}
+            except Exception:
+                d["contact_details"] = dict(DEFAULT_CONTACT_DETAILS)
+            if not d["contact_details"].get("phone") and d.get("noc_phone"):
+                d["contact_details"]["phone"] = d["noc_phone"]
+            try:
+                sl = json.loads(d.get("social_links_json") or "{}")
+                d["social_links"] = {**DEFAULT_SOCIAL_LINKS, **(sl if isinstance(sl, dict) else {})}
+            except Exception:
+                d["social_links"] = dict(DEFAULT_SOCIAL_LINKS)
+            active_asn = d.get("active_asn") or (d["asns"][0] if d["asns"] else None)
+            d["ix_connections"] = _merge_ix_connections(conn, s, active_asn, d.get("ix_connections_json") or "[]")
             d["public_profile_enabled"] = bool(d.get("public_profile_enabled"))
             if not (d.get("public_slug") or "").strip():
                 d["public_slug"] = f"as{d['active_asn']}" if d.get("active_asn") else f"member-{d['id']}"
@@ -284,14 +406,62 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
             as_set = body.as_set.strip()[:80] if body.as_set is not None else (row["as_set"] or "")
             email_2fa = (1 if body.email_2fa_enabled else 0) if body.email_2fa_enabled is not None else int(row["email_2fa_enabled"] or 0)
 
+            if body.contact_details is not None:
+                clean_cd = {
+                    "noc_email": str(body.contact_details.get("noc_email") or "").strip()[:180],
+                    "peering_email": str(body.contact_details.get("peering_email") or "").strip()[:180],
+                    "abuse_email": str(body.contact_details.get("abuse_email") or "").strip()[:180],
+                    "phone": str(body.contact_details.get("phone") or "").strip()[:60],
+                    "looking_glass_url": _safe_http_url(str(body.contact_details.get("looking_glass_url") or "")),
+                }
+                cd_json = json.dumps(clean_cd)
+            else:
+                cd_json = row["contact_details_json"] if "contact_details_json" in row.keys() and row["contact_details_json"] else "{}"
+
+            if body.social_links is not None:
+                clean_sl = {}
+                for k in DEFAULT_SOCIAL_LINKS.keys():
+                    raw_val = str(body.social_links.get(k) or "").strip()[:300]
+                    clean_sl[k] = raw_val if (not raw_val or k == "telegram" and raw_val.startswith("@")) else _safe_http_url(raw_val)
+                sl_json = json.dumps(clean_sl)
+            else:
+                sl_json = row["social_links_json"] if "social_links_json" in row.keys() and row["social_links_json"] else "{}"
+
+            if body.ix_connections is not None:
+                clean_ix = []
+                for item in body.ix_connections[:50]:
+                    if not isinstance(item, dict):
+                        continue
+                    is_loc = bool(item.get("is_local_ix") or str(item.get("id") or "").startswith("local-ix-"))
+                    name = str(item.get("name") or "").strip()[:120]
+                    if not name and not is_loc:
+                        continue
+                    clean_ix.append({
+                        "id": str(item.get("id") or f"ix-{secrets.token_hex(4)}")[:40],
+                        "name": name or "VER-IX",
+                        "full_name": str(item.get("full_name") or name).strip()[:160],
+                        "asn": int(item["asn"]) if str(item.get("asn") or "").isdigit() else active_asn,
+                        "ipv4": str(item.get("ipv4") or "").strip()[:60],
+                        "ipv6": str(item.get("ipv6") or "").strip()[:80],
+                        "speed_mbps": int(item.get("speed_mbps") or 0) if str(item.get("speed_mbps") or "0").isdigit() else 0,
+                        "rs_client": bool(item.get("rs_client", False)),
+                        "country": str(item.get("country") or "").strip()[:4].upper(),
+                        "is_local_ix": is_loc,
+                        "visible": bool(item.get("visible", True)),
+                    })
+                ix_json = json.dumps(clean_ix)
+            else:
+                ix_json = row["ix_connections_json"] if "ix_connections_json" in row.keys() and row["ix_connections_json"] else "[]"
+
             conn.execute(
                 """UPDATE users
                    SET full_name=?, company_name=?, noc_phone=?, peeringdb_asns=?, active_asn=?, notify_prefs_json=?,
                        public_profile_enabled=?, public_slug=?, profile_bio=?, profile_tagline=?, profile_website=?,
-                       profile_location=?, profile_visibility_json=?, legal_tax_id=?, legal_address=?,
+                       profile_location=?, profile_visibility_json=?, contact_details_json=?, social_links_json=?,
+                       ix_connections_json=?, legal_tax_id=?, legal_address=?,
                        legal_signatory_name=?, legal_signatory_title=?, as_set=?, email_2fa_enabled=?
                    WHERE id=?""",
-                (full_name, company_name, noc_phone, asns_json, active_asn, prefs_json, pub_enabled, pub_slug, bio, tagline, website, location, vis_json, legal_tax_id, legal_address, legal_sig_name, legal_sig_title, as_set, email_2fa, uid),
+                (full_name, company_name, noc_phone, asns_json, active_asn, prefs_json, pub_enabled, pub_slug, bio, tagline, website, location, vis_json, cd_json, sl_json, ix_json, legal_tax_id, legal_address, legal_sig_name, legal_sig_title, as_set, email_2fa, uid),
             )
             conn.commit()
             return {"ok": True, "asns": asns_list, "active_asn": active_asn, "public_slug": pub_slug}
@@ -687,23 +857,55 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
                 vis = dict(DEFAULT_PROFILE_VISIBILITY)
 
             try:
+                cd_raw = json.loads(row["contact_details_json"] or "{}") if "contact_details_json" in row.keys() else {}
+                cd = {**DEFAULT_CONTACT_DETAILS, **(cd_raw if isinstance(cd_raw, dict) else {})}
+            except Exception:
+                cd = dict(DEFAULT_CONTACT_DETAILS)
+            if not cd.get("phone") and row["noc_phone"]:
+                cd["phone"] = row["noc_phone"]
+
+            try:
+                sl_raw = json.loads(row["social_links_json"] or "{}") if "social_links_json" in row.keys() else {}
+                sl = {**DEFAULT_SOCIAL_LINKS, **(sl_raw if isinstance(sl_raw, dict) else {})}
+            except Exception:
+                sl = dict(DEFAULT_SOCIAL_LINKS)
+
+            try:
                 asns = json.loads(row["peeringdb_asns"] or "[]")
             except Exception:
                 asns = []
             active_asn = row["active_asn"] or (asns[0] if asns else None)
 
+            s = get_settings_dict(conn)
             member_info = None
             if active_asn and (vis.get("show_peering_info") or vis.get("show_traffic_graph")):
                 mrow = conn.execute(
                     """SELECT asn, name, shortname, peering_policy, port_speed_mbps, rs_client,
-                              rpki_status, is_manrs_member, status
+                              rpki_status, is_manrs_member, router_vendor, router_model, status
                        FROM members WHERE asn=? LIMIT 1""",
                     (int(active_asn),),
                 ).fetchone()
                 if mrow:
                     member_info = dict(mrow)
 
+            # Strictly filter contact details & social links by per-field visibility toggles (default OFF!)
+            public_contact = {
+                "noc_email": cd["noc_email"] if vis.get("show_noc_email") else "",
+                "peering_email": cd["peering_email"] if vis.get("show_peering_email") else "",
+                "abuse_email": cd["abuse_email"] if vis.get("show_abuse_email") else "",
+                "phone": cd["phone"] if vis.get("show_phone") else "",
+                "looking_glass_url": cd["looking_glass_url"] if vis.get("show_looking_glass") else "",
+            }
+            public_social = {k: v for k, v in sl.items() if v} if vis.get("show_social_links") else {}
+
+            ix_list = []
+            if vis.get("show_ix_connections", True):
+                raw_ix = row["ix_connections_json"] if "ix_connections_json" in row.keys() else "[]"
+                merged = _merge_ix_connections(conn, s, active_asn, raw_ix)
+                ix_list = [x for x in merged if x.get("visible", True)]
+
             return {
+                "user_id": int(row["id"]),
                 "slug": row["public_slug"] or clean,
                 "full_name": row["full_name"],
                 "company_name": row["company_name"] or "",
@@ -711,11 +913,15 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
                 "bio": (row["profile_bio"] or "") if vis.get("show_bio") else "",
                 "avatar_url": (row["avatar_url"] or "") if vis.get("show_avatar") else "",
                 "company_logo_url": (row["company_logo_url"] or "") if vis.get("show_company_logo") else "",
+                "company_logo_dark_url": (row["company_logo_dark_url"] or "") if vis.get("show_company_logo") else "",
                 "cover_media_url": (row["cover_media_url"] or "") if vis.get("show_cover") else "",
                 "cover_media_type": (row["cover_media_type"] or "image") if vis.get("show_cover") else "image",
                 "asns": asns if vis.get("show_asns") else [],
                 "active_asn": active_asn if (vis.get("show_asns") or vis.get("show_traffic_graph")) else None,
                 "contact_email": row["email"] if vis.get("show_contact_email") else "",
+                "contact_details": public_contact,
+                "social_links": public_social,
+                "ix_connections": ix_list,
                 "website": (row["profile_website"] or "") if vis.get("show_website") else "",
                 "location": (row["profile_location"] or "") if vis.get("show_location") else "",
                 "visibility": vis,
@@ -2667,7 +2873,7 @@ def build_enterprise_router(require_user, require_admin) -> APIRouter:
 
         return {
             "status": "verified",
-            "version": "5.2.0",
+            "version": "5.3.0",
             "zero_cve": {
                 "backend_cves": backend_cves,
                 "frontend_cves": frontend_cves,

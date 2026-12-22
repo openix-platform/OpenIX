@@ -8,6 +8,7 @@ import {
   Check,
   ChevronDown,
   Code2,
+  Compass,
   FileCheck2,
   GitBranch,
   Globe,
@@ -200,6 +201,7 @@ export default function Layout() {
   // Member Portal Navigation ONLY (Admin Console lives in completely separate /admin/* shell!)
   const navItems = [
     { to: "/portal", icon: LayoutDashboard, label: t("nav.dashboard"), end: true, group: "ops" },
+    { to: "/discover", icon: Compass, label: "Discover", group: "ops" },
     { to: "/health-check", icon: ShieldCheck, label: "IXP Health Check", group: "ops" },
     { to: "/members", icon: Users, label: t("nav.members"), group: "peering" },
     { to: "/graphs", icon: BarChart3, label: t("nav.graphs"), group: "ops" },
