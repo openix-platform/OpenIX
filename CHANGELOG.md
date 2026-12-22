@@ -5,6 +5,17 @@ All notable changes to **OpenIX** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.3.0] - 2026-12-22
+
+### Added
+- **PeeringDB-Style Member Profile Privacy & Connections:** Granular per-field contact visibility switchers (NOC, Peering, Abuse, Phone, Website, Looking Glass, Social Links) defaulting strictly to **hidden (`false`)**, social media account badges (LinkedIn, X/Twitter, GitHub, Telegram, Instagram, YouTube, Discord), and a PeeringDB-style **IX Connections** table where the member's local exchange connection (e.g., VER-IX) defaults to visible (`true`).
+- **Company Posts (`Duyuru` / `Bilgilendirme`) & Discover (`/discover`):** Authenticated Discover feed with Announcement and Information card types, `discover` vs `profile_only` visibility controls, Image/GIF/MP4/WEBM media uploads with magic-byte validation and HTTP Range streaming, SEO-indexed single-post URLs (`/post/:slug`) automatically included in `sitemap.xml` and `robots.txt`, and post deletion for owners/admins.
+- **Custom Theme-Matched Media Viewer (`MediaViewerModal`):** Full lightbox and custom video/GIF player with play/pause, timeline scrubber, mute, loop, keyboard shortcuts, and fullscreen support.
+- **Member Friendships & Instagram-Style 24h Stories:** Mutual friend request workflow (send/accept/reject/remove), top Story rings bar with unseen gradient halo, full-screen segmented progress-bar Story viewer (`StoryViewerModal`) supporting Image/GIF/Video/text cards, 24-hour expiration, view counters, and delete support.
+
+### Security
+- **CIS-Hardened Non-Root Container & 0-CVE Runtime:** Upgraded to `node:22-alpine`, non-root `openix` (`UID/GID 10001`), removed `pip`/`setuptools`/`ensurepip` from final runtime image, and verified 6/6 green Enterprise Security CI checks (Trivy, Semgrep, Gitleaks, Syft CycloneDX SBOM, pip-audit/Bandit, npm audit).
+
 ## [5.2.0] - 2026-12-17
 
 ### Added

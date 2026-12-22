@@ -61,6 +61,7 @@ from payment_providers import build_payment_providers_router
 from ix_provisioning import build_provisioning_router
 from dunning_engine import build_dunning_router
 from mcp_bridge_v2 import build_mcp_v2_router
+from community_hub import build_community_router
 from router_fingerprint import (
     ROUTER_VENDORS,
     classify_vendor_text,
@@ -191,7 +192,7 @@ FRONTEND_DIST = Path(os.environ.get("OPENIX_FRONTEND_DIST", str(Path(__file__).r
 app = FastAPI(
     title="OpenIX API",
     description="Open-Source Internet Exchange Point (IXP) Management Platform — Real SNMP, MikroTik, Birdseye/Alice-LG Looking Glass, 4-Tier Statistics, PeeringDB, Admin-Toggleable RIPEstat Suite, IXP Health Check Grade A+, Multi-Tenant Commerce/Virtual POS/Provisioning/MCP v2, Automated LOA PDFs, Ultra-Performance SSR & 4/4 ARD Agentic Search Engine",
-    version="5.2.0",
+    version="5.3.0",
 )
 
 app.add_middleware(GZipMiddleware, minimum_size=512, compresslevel=6)
@@ -1062,7 +1063,7 @@ class SettingsUpdateIn(BaseModel):
 
 @app.api_route("/api/v1/health", methods=["GET", "HEAD"])
 def health():
-    return {"ok": True, "service": "openix", "version": "5.2.0", "mode": "real-production"}
+    return {"ok": True, "service": "openix", "version": "5.3.0", "mode": "real-production"}
 
 
 @app.get("/api/v1/security/status")
@@ -4797,6 +4798,7 @@ app.include_router(build_payment_providers_router(require_user, require_admin))
 app.include_router(build_provisioning_router(require_user, require_admin))
 app.include_router(build_dunning_router(require_admin))
 app.include_router(build_mcp_v2_router(require_user, require_admin))
+app.include_router(build_community_router(require_user, optional_user, require_admin))
 
 
 # ---------------------------------------------------------------------------

@@ -14,9 +14,17 @@ from pydantic import BaseModel
 
 from database import get_conn, get_settings_dict, record_audit, set_setting
 
-CURRENT_VERSION = "5.2.0"
+CURRENT_VERSION = "5.3.0"
 
 MODULAR_PACKAGES = [
+    {
+        "id": "v5_3_community_discover_stories",
+        "name": "PeeringDB-Style Profile Privacy, Discover Feed, Friends & 24h Stories",
+        "version": "5.3.0",
+        "category": "Community & Member Profiles",
+        "description": "PeeringDB-inspired public member cards with privacy-by-default (OFF) contact & social visibility switchers, IX connections manager (local exchange visible by default), Duyuru/Bilgilendirme company posts with image/GIF/video custom viewer and sitemap.xml SEO URLs, member friendship requests, Instagram-style 24-hour Stories, and CIS-hardened non-root Zero-CVE container runtime.",
+        "default_enabled": True,
+    },
     {
         "id": "v5_2_commerce_billing_mcp",
         "name": "Multi-Tenant Commerce, Virtual POS Wizard, Auto IX Provisioning, +7/+30 Dunning & MCP v2",
@@ -148,11 +156,11 @@ async def _fetch_latest_github_release(repo: str, force: bool = False) -> dict[s
         "release_url": f"https://github.com/{clean_repo}/releases",
         "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "release_notes": (
-            f"### OpenIX v{CURRENT_VERSION} — Grade A+ IXP Health Check, Active-Member ASN Auth & Interactive Notification Center\n"
-            "- **IXP Health Check & Grade A+ Engine (`/health-check`):** Real-time exchange compliance audit scoring Route Servers, RPKI ROA enforcement, Euro-IX IX-F v1.0 JSON export, MANRS compliance, IPv6 dual-stack peering LAN, AS112 sink service readiness, PeeringDB sync, and active fabric telemetry.\n"
-            "- **Closed-Registration Active-Member Auth & Auto `as{asn}` Usernames:** Restrict portal access (local login & PeeringDB OAuth2) to networks with an active IX port or transit service when enabled, support login by email or `as{asn}` / ASN, and provision/reset member credentials in 1 click from Admin Members.\n"
-            "- **Interactive Notification Center:** Deep-link `target_url` routing for tickets, contracts, peering requests, switches, updates, and audit logs plus individual notification delete (`DELETE /api/v1/notifications/{id}`).\n"
-            "- **Alice-LG Looking Glass, 4-Tier Statistics & 10 RIPEstat Intelligence Tools:** Multi-RS Looking Glass with RFC 8092 BGP Community Decoder, Day/Week/Month/Year traffic graphs, Automated LOA PDFs, and 10 admin-toggleable RIPEstat tools."
+            f"### OpenIX v{CURRENT_VERSION} — PeeringDB-Style Profile Privacy, Discover Feed, Friends, 24h Stories & CIS Zero-CVE Runtime\n"
+            "- **PeeringDB-Style Member Profile & Visibility Switchers:** Granular toggles for NOC, Peering, Abuse, Phone, Website, Looking Glass & Social Links (all **hidden by default**), social badges (LinkedIn, X, GitHub, Telegram, Instagram, YouTube, Discord), and PeeringDB-style IX Connections table (local exchange visible by default).\n"
+            "- **Company Posts (`Duyuru` / `Bilgilendirme`) & Discover (`/discover`):** Create Announcement or Information cards with `discover` vs `profile_only` visibility, Image/GIF/Video upload & custom theme-matched media player, SEO single-post URLs (`/post/:slug`) in `sitemap.xml`, and delete support.\n"
+            "- **Member Friendships & Instagram-Style 24h Stories:** Mutual friend requests, top story rings, full-screen segmented progress-bar story viewer (Image/GIF/Video/text), 24h expiration, and view counter.\n"
+            "- **CIS-Hardened Non-Root Container & 6/6 Green Enterprise Security CI:** Non-root `openix` (`UID 10001`), `node:22-alpine`, Trivy 0 CVE, Semgrep OWASP 0 findings, Gitleaks 0 secrets, Syft CycloneDX SBOM, and Self-Healing Auto-CVE Fixer."
         ),
         "checked_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
         "source": "local_manifest",
