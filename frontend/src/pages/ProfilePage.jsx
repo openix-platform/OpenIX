@@ -1,18 +1,21 @@
-import React, { useEffect, useState } from "react";
-import { Link, useLocation, useOutletContext } from "react-router-dom";
+import React, { useEffect, useRef, useState } from "react";
+import { Link, useLocation, useOutletContext, useSearchParams } from "react-router-dom";
 import {
   ArrowRight,
+  Bell,
   Building2,
   Check,
   Copy,
   Cpu,
   ExternalLink,
   Eye,
+  EyeOff,
   FileText,
   Film,
   Gauge,
   Globe,
   KeyRound,
+  Loader2,
   Mail,
   Moon,
   Plus,
@@ -20,6 +23,7 @@ import {
   Search,
   Server,
   ShieldCheck,
+  SlidersHorizontal,
   Sun,
   Terminal,
   Trash2,
@@ -30,25 +34,27 @@ import { apiGet, apiSend, getAuthToken } from "../lib/api";
 import { useAlerts } from "../lib/alerts";
 import { useI18n } from "../lib/i18n";
 
-const VISIBILITY_SWITCHES = [
-  { k: "show_cover", label: "Cover Banner (Image / GIF / MP4)", def: true },
-  { k: "show_avatar", label: "Operator Avatar", def: true },
-  { k: "show_company_logo", label: "Company Logo", def: true },
-  { k: "show_bio", label: "Tagline & Network Bio", def: true },
-  { k: "show_asns", label: "Authorized ASNs", def: true },
-  { k: "show_traffic_graph", label: "Live Network Traffic Graph", def: true },
-  { k: "show_peering_info", label: "Peering Policy, Port Speed & MANRS", def: true },
-  { k: "show_location", label: "Location / PoP", def: true },
-  { k: "show_ix_connections", label: "IX Connections Table", def: true },
-  // Contact & social default to HIDDEN (false)
-  { k: "show_contact_email", label: "Primary Account Email", def: false },
-  { k: "show_noc_email", label: "NOC Email", def: false },
-  { k: "show_peering_email", label: "Peering Email", def: false },
-  { k: "show_abuse_email", label: "Abuse Email", def: false },
-  { k: "show_phone", label: "Phone Number", def: false },
-  { k: "show_website", label: "Organization Website", def: false },
-  { k: "show_looking_glass", label: "Looking Glass URL", def: false },
-  { k: "show_social_links", label: "Social Media Accounts", def: false },
+const VISIBILITY_NETWORK_SWITCHES = [
+  { k: "show_cover", label: "Cover Banner (Image / GIF / MP4)", labelTr: "Kapak Görseli / GIF / Video", def: true },
+  { k: "show_avatar", label: "Operator Avatar", labelTr: "Profil Fotoğrafı", def: true },
+  { k: "show_company_logo", label: "Company Logo", labelTr: "Firma Logosu", def: true },
+  { k: "show_bio", label: "Tagline & Network Bio", labelTr: "Slogan ve Ağ Hakkında", def: true },
+  { k: "show_asns", label: "Authorized ASNs", labelTr: "Doğrulanmış ASN'ler", def: true },
+  { k: "show_traffic_graph", label: "Live Network Traffic Graph", labelTr: "Canlı Ağ Trafik Grafiği", def: true },
+  { k: "show_peering_info", label: "Peering Policy, Port Speed & MANRS", labelTr: "Peering Politikası, Port Hızı & MANRS", def: true },
+  { k: "show_location", label: "Location / PoP", labelTr: "Konum / PoP", def: true },
+  { k: "show_ix_connections", label: "IX Connections Table", labelTr: "IXP Bağlantıları Tablosu", def: true },
+];
+
+const VISIBILITY_CONTACT_SWITCHES = [
+  { k: "show_contact_email", label: "Primary Account Email", labelTr: "Ana Hesap E-postası", def: false },
+  { k: "show_noc_email", label: "NOC Email", labelTr: "NOC E-postası", def: false },
+  { k: "show_peering_email", label: "Peering Email", labelTr: "Peering E-postası", def: false },
+  { k: "show_abuse_email", label: "Abuse Email", labelTr: "Abuse E-postası", def: false },
+  { k: "show_phone", label: "Phone Number", labelTr: "Telefon Numarası", def: false },
+  { k: "show_website", label: "Organization Website", labelTr: "Web Sitesi", def: false },
+  { k: "show_looking_glass", label: "Looking Glass URL", labelTr: "Looking Glass Adresi", def: false },
+  { k: "show_social_links", label: "Social Media Accounts", labelTr: "Sosyal Medya Hesapları", def: false },
 ];
 
 const SOCIAL_FIELDS = [
@@ -61,14 +67,57 @@ const SOCIAL_FIELDS = [
   { k: "discord", label: "Discord", ph: "https://discord.gg/..." },
 ];
 
+/**
+ * Modern OpenIX theme-matched toggle switcher (replaces raw checkboxes).
+ */
+function SwitchToggle({ checked, onChange, disabled = false, label, tone = "emerald" }) {
+  const activeBg = tone === "sky" ? "bg-sky-600" : "bg-emerald-600";
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={Boolean(checked)}
+      aria-label={label || "Toggle setting"}
+      disabled={disabled}
+      onClick={() => !disabled && onChange(!checked)}
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 ${
+        disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"
+      } ${checked ? activeBg : "bg-slate-300 dark:bg-slate-600"}`}
+    >
+      <span
+        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition-transform duration-200 ${
+          checked ? "translate-x-5" : "translate-x-0"
+        }`}
+      />
+    </button>
+  );
+}
+
 export default function ProfilePage() {
   const { reloadMe, me } = useOutletContext() || {};
   const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { swal, toast } = useAlerts();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const isTr = (lang || "en").toLowerCase().startsWith("tr");
+
+  const resolveInitialTab = () => {
+    const qTab = (searchParams.get("tab") || "").toLowerCase();
+    if (["general", "card", "privacy", "security", "speedtest"].includes(qTab)) return qTab;
+    const h = (location.hash || "").replace(/^#/, "").toLowerCase();
+    if (h === "security" || h === "notifications" || h === "legal-contract") return "security";
+    if (h === "public-card") return "card";
+    if (h === "privacy" || h === "visibility") return "privacy";
+    if (h === "speedtest-nodes") return "speedtest";
+    return "general";
+  };
+
+  const [activeTab, setActiveTab] = useState(resolveInitialTab);
   const [profile, setProfile] = useState(null);
   const [err, setErr] = useState("");
   const [saving, setSaving] = useState(false);
+  const [autoSaveState, setAutoSaveState] = useState("idle"); // idle | saving | saved | error
+  const autoSaveTimer = useRef(null);
 
   // Verified ASN Lookup & WHOIS 6-Digit Email OTP
   const [lookupAsnInput, setLookupAsnInput] = useState("");
@@ -99,6 +148,16 @@ export default function ProfilePage() {
   const [totpBusy, setTotpBusy] = useState(false);
   const [email2faBusy, setEmail2faBusy] = useState(false);
 
+  useEffect(() => {
+    const next = resolveInitialTab();
+    setActiveTab(next);
+  }, [location.hash, searchParams.get("tab")]);
+
+  const switchTab = (tabId) => {
+    setActiveTab(tabId);
+    setSearchParams(tabId === "general" ? {} : { tab: tabId }, { replace: true });
+  };
+
   const loadMySpeedNodes = () =>
     apiGet("/speedtest/my-nodes")
       .then((d) => setStMeta(d))
@@ -121,16 +180,64 @@ export default function ProfilePage() {
   useEffect(() => {
     load();
     loadMySpeedNodes();
+    return () => {
+      if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+    };
   }, []);
 
-  useEffect(() => {
-    if (!profile || !location.hash) return;
-    const id = location.hash.replace(/^#/, "");
-    const el = document.getElementById(id);
-    if (el) {
-      setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+  /**
+   * Optimistically updates local profile state and auto-saves immediately to PUT /api/v1/profile.
+   * Reverts cleanly on server error.
+   */
+  const autoSavePatch = async (localUpdater, apiPayload) => {
+    const prevSnapshot = profile;
+    setProfile((p) => (p ? localUpdater(p) : p));
+    setAutoSaveState("saving");
+    if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+    try {
+      await apiSend("/profile", "PUT", apiPayload);
+      setAutoSaveState("saved");
+      if (reloadMe) reloadMe();
+      autoSaveTimer.current = setTimeout(() => setAutoSaveState("idle"), 2400);
+    } catch (ex) {
+      setProfile(prevSnapshot);
+      setAutoSaveState("error");
+      swal({ icon: "error", title: isTr ? "Otomatik Kayıt Hatası" : "Auto-Save Failed", text: ex.message });
     }
-  }, [profile, location.hash]);
+  };
+
+  const toggleVisibilityKey = (key, nextVal) => {
+    const nextVis = { ...(profile?.profile_visibility || {}), [key]: Boolean(nextVal) };
+    autoSavePatch(
+      (p) => ({ ...p, profile_visibility: nextVis }),
+      { profile_visibility: nextVis }
+    );
+  };
+
+  const togglePublicProfile = (nextVal) => {
+    autoSavePatch(
+      (p) => ({ ...p, public_profile_enabled: Boolean(nextVal) }),
+      { public_profile_enabled: Boolean(nextVal) }
+    );
+  };
+
+  const toggleIxVisibility = (idx, nextVal) => {
+    const nextIx = (profile?.ix_connections || []).map((item, i) =>
+      i === idx ? { ...item, visible: Boolean(nextVal) } : item
+    );
+    autoSavePatch(
+      (p) => ({ ...p, ix_connections: nextIx }),
+      { ix_connections: nextIx }
+    );
+  };
+
+  const toggleNotifyPref = (key, nextVal) => {
+    const nextPrefs = { ...(profile?.notify_prefs || {}), [key]: Boolean(nextVal) };
+    autoSavePatch(
+      (p) => ({ ...p, notify_prefs: nextPrefs }),
+      { notify_prefs: nextPrefs }
+    );
+  };
 
   const uploadMedia = async (kind, file) => {
     if (!file) return;
@@ -156,12 +263,12 @@ export default function ProfilePage() {
         icon: "success",
         title:
           kind === "cover"
-            ? "Cover Media Updated"
+            ? (isTr ? "Kapak Medyası Güncellendi" : "Cover Media Updated")
             : kind === "avatar"
-              ? "Avatar Updated"
+              ? (isTr ? "Profil Resmi Güncellendi" : "Avatar Updated")
               : kind === "company_logo_dark"
-                ? "Dark Mode Company Logo Updated"
-                : "Light Mode Company Logo Updated",
+                ? (isTr ? "Koyu Mod Logosu Güncellendi" : "Dark Mode Company Logo Updated")
+                : (isTr ? "Açık Mod Logosu Güncellendi" : "Light Mode Company Logo Updated"),
       });
     } catch (ex) {
       swal({ icon: "error", title: "Upload Failed", text: ex.message });
@@ -249,7 +356,7 @@ export default function ProfilePage() {
   };
 
   const save = async (e) => {
-    e.preventDefault();
+    if (e?.preventDefault) e.preventDefault();
     setSaving(true);
     try {
       const res = await apiSend("/profile", "PUT", {
@@ -277,9 +384,9 @@ export default function ProfilePage() {
       });
       setProfile((p) => ({ ...p, public_slug: res.public_slug || p.public_slug }));
       if (reloadMe) await reloadMe();
-      toast({ icon: "success", title: "Profile & Public Card Saved" });
+      toast({ icon: "success", title: isTr ? "Profil Kaydedildi" : "Profile Saved" });
     } catch (ex) {
-      swal({ icon: "error", title: "Save Failed", text: ex.message });
+      swal({ icon: "error", title: isTr ? "Kaydetme Hatası" : "Save Failed", text: ex.message });
     } finally {
       setSaving(false);
     }
@@ -412,18 +519,10 @@ export default function ProfilePage() {
   const toggleEmail2FA = async (nextEnabled) => {
     setEmail2faBusy(true);
     try {
-      await apiSend("/profile", "PUT", { email_2fa_enabled: Boolean(nextEnabled) });
-      setProfile((p) => (p ? { ...p, email_2fa_enabled: Boolean(nextEnabled) } : p));
-      if (reloadMe) await reloadMe();
-      toast({
-        icon: "success",
-        title: nextEnabled ? "Email 6-Digit 2FA Enabled" : "Email 6-Digit 2FA Disabled",
-        text: nextEnabled
-          ? `A 6-digit login code will be emailed to ${profile.email} on sign-in.`
-          : "Email 6-digit login verification has been turned off.",
-      });
-    } catch (ex) {
-      swal({ icon: "error", title: "Could Not Update Email 2FA", text: ex.message });
+      await autoSavePatch(
+        (p) => ({ ...p, email_2fa_enabled: Boolean(nextEnabled) }),
+        { email_2fa_enabled: Boolean(nextEnabled) }
+      );
     } finally {
       setEmail2faBusy(false);
     }
@@ -453,36 +552,100 @@ export default function ProfilePage() {
   const isEmail2faEnabled = Boolean(profile.email_2fa_enabled ?? me?.email_2fa_enabled);
   const publicUrl = `${window.location.origin}/u/${profile.public_slug || `member-${profile.id}`}`;
 
+  const tabs = [
+    { id: "general", icon: User, label: isTr ? "Genel & Kurumsal" : "General & Corporate" },
+    { id: "card", icon: Globe, label: isTr ? "Profil Kartı & İletişim" : "Public Card & Contacts" },
+    { id: "privacy", icon: SlidersHorizontal, label: isTr ? "Görünürlük & Gizlilik" : "Visibility & Privacy" },
+    { id: "security", icon: ShieldCheck, label: isTr ? "Güvenlik & Bildirimler" : "Security & Legal" },
+    ...(stMeta.speedtest_enabled && stMeta.allow_member_nodes
+      ? [{ id: "speedtest", icon: Gauge, label: isTr ? "Hız Testi Node" : "Speed Test Nodes" }]
+      : []),
+  ];
+
+  const showSaveButton = activeTab === "general" || activeTab === "card" || activeTab === "security";
+
   return (
-    <div className="space-y-6 text-xs">
-      <form onSubmit={save} className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-xl font-bold text-slate-900">{t("profile.title")}</h1>
-            <p className="text-xs text-slate-500 mt-0.5">{t("profile.sub")}</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {profile.public_profile_enabled && (
-              <a
-                href={`/u/${profile.public_slug || `member-${profile.id}`}`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3.5 py-2 font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <ExternalLink className="h-3.5 w-3.5 text-sky-600" /> Open Public Card
-              </a>
-            )}
-            <button type="submit" disabled={saving} className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-4 py-2 font-semibold text-white hover:bg-sky-700">
-              <Check className="h-4 w-4" /> {saving ? "Saving..." : "Save Profile"}
-            </button>
-          </div>
+    <div className="space-y-5 text-xs">
+      {/* Clean Page Header + Live Auto-Save Indicator */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">{t("profile.title")}</h1>
+          <p className="text-xs text-slate-500 mt-0.5">{t("profile.sub")}</p>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Personal Profile & Avatar (Supports PNG/JPG/WEBP/GIF) */}
-          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+        <div className="flex flex-wrap items-center gap-2">
+          {autoSaveState === "saving" && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] font-semibold text-sky-700">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              {isTr ? "Otomatik kaydediliyor..." : "Auto-saving..."}
+            </span>
+          )}
+          {autoSaveState === "saved" && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-700">
+              <Check className="h-3.5 w-3.5" />
+              {isTr ? "Otomatik kaydedildi" : "Auto-saved"}
+            </span>
+          )}
+
+          {profile.public_profile_enabled && (
+            <a
+              href={`/u/${profile.public_slug || `member-${profile.id}`}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <ExternalLink className="h-3.5 w-3.5 text-emerald-600" />
+              {isTr ? "Herkese Açık Kartı Gör" : "Open Public Card"}
+            </a>
+          )}
+
+          {showSaveButton && (
+            <button
+              type="button"
+              onClick={save}
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 px-4 py-2 font-semibold text-white disabled:opacity-60"
+            >
+              <Check className="h-4 w-4" />
+              {saving ? (isTr ? "Kaydediliyor..." : "Saving...") : (isTr ? "Değişiklikleri Kaydet" : "Save Changes")}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Modern Segmented Tab Navigation */}
+      <div className="rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm overflow-x-auto">
+        <div className="flex items-center gap-1 min-w-max">
+          {tabs.map(({ id, icon: Icon, label }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => switchTab(id)}
+                className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 font-semibold transition-colors whitespace-nowrap ${
+                  active
+                    ? "bg-emerald-700 text-white shadow-sm"
+                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* ================================================================= */}
+      {/* TAB 1: GENERAL & CORPORATE PROFILE + VERIFIED MULTI-ASN           */}
+      {/* ================================================================= */}
+      {activeTab === "general" && (
+        <form onSubmit={save} className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Personal Profile & Avatar */}
+          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 shadow-sm">
             <div className="flex items-center gap-2 font-bold text-sm text-slate-900">
-              <User className="h-4 w-4 text-sky-600" /> Operator Profile
+              <User className="h-4 w-4 text-emerald-700" /> {isTr ? "Operatör Profili" : "Operator Profile"}
             </div>
             <div className="flex items-center gap-4">
               <div className="h-16 w-16 rounded-full border border-slate-200 bg-slate-100 overflow-hidden flex items-center justify-center shrink-0">
@@ -492,36 +655,36 @@ export default function ProfilePage() {
                   <User className="h-7 w-7 text-slate-400" />
                 )}
               </div>
-              <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-100">
-                <Upload className="h-3.5 w-3.5" /> Upload Avatar (PNG/JPG/WEBP/GIF)
+              <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-semibold text-slate-700 hover:bg-slate-100">
+                <Upload className="h-3.5 w-3.5" /> {isTr ? "Avatar Yükle (PNG/JPG/WEBP/GIF)" : "Upload Avatar (PNG/JPG/WEBP/GIF)"}
                 <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" onChange={(e) => uploadMedia("avatar", e.target.files?.[0])} />
               </label>
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Full Name</label>
-              <input value={profile.full_name || ""} onChange={(e) => setProfile({ ...profile, full_name: e.target.value })} className="w-full h-9 rounded-md border border-slate-200 px-3" />
+              <label className="block font-semibold text-slate-700 mb-1">{isTr ? "Ad Soyad" : "Full Name"}</label>
+              <input value={profile.full_name || ""} onChange={(e) => setProfile({ ...profile, full_name: e.target.value })} className="w-full h-9 rounded-lg border border-slate-200 px-3" />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Email</label>
-              <input readOnly value={profile.email || ""} className="w-full h-9 rounded-md border border-slate-200 bg-slate-50 px-3 font-mono text-slate-500" />
+              <label className="block font-semibold text-slate-700 mb-1">{isTr ? "Hesap E-postası" : "Email"}</label>
+              <input readOnly value={profile.email || ""} className="w-full h-9 rounded-lg border border-slate-200 bg-slate-50 px-3 font-mono text-slate-500" />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">NOC Phone</label>
-              <input value={profile.noc_phone || ""} onChange={(e) => setProfile({ ...profile, noc_phone: e.target.value })} className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono" />
+              <label className="block font-semibold text-slate-700 mb-1">{isTr ? "NOC Telefon" : "NOC Phone"}</label>
+              <input value={profile.noc_phone || ""} onChange={(e) => setProfile({ ...profile, noc_phone: e.target.value })} className="w-full h-9 rounded-lg border border-slate-200 px-3 font-mono" />
             </div>
           </div>
 
-          {/* Corporate Profile & Verified Multi-ASN (PeeringDB / WHOIS OTP) */}
-          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+          {/* Corporate Profile & Verified Multi-ASN */}
+          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 shadow-sm">
             <div className="flex items-center gap-2 font-bold text-sm text-slate-900">
-              <Building2 className="h-4 w-4 text-sky-600" /> Corporate Profile &amp; Verified ASNs
+              <Building2 className="h-4 w-4 text-emerald-700" /> {isTr ? "Kurumsal Profil ve Doğrulanmış ASN'ler" : "Corporate Profile & Verified ASNs"}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {/* Light Mode Company Logo */}
               <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-2.5">
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
                   <Sun className="h-3.5 w-3.5 text-amber-500" />
-                  <span>Light Mode Company Logo</span>
+                  <span>{isTr ? "Açık Mod Firma Logosu" : "Light Mode Company Logo"}</span>
                 </div>
                 <div className="h-14 w-full rounded-lg border border-slate-200 bg-[#ffffff] overflow-hidden flex items-center justify-center p-2">
                   {profile.company_logo_url ? (
@@ -531,7 +694,7 @@ export default function ProfilePage() {
                   )}
                 </div>
                 <label className="w-full cursor-pointer inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">
-                  <Upload className="h-3.5 w-3.5" /> Upload Light Logo
+                  <Upload className="h-3.5 w-3.5" /> {isTr ? "Açık Logo Yükle" : "Upload Light Logo"}
                   <input
                     type="file"
                     accept="image/png,image/jpeg,image/webp,image/gif"
@@ -549,7 +712,7 @@ export default function ProfilePage() {
               <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-2.5">
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
                   <Moon className="h-3.5 w-3.5 text-indigo-500" />
-                  <span>Dark Mode Company Logo</span>
+                  <span>{isTr ? "Koyu Mod Firma Logosu" : "Dark Mode Company Logo"}</span>
                 </div>
                 <div className="h-14 w-full rounded-lg border border-slate-700 bg-[#0f172a] overflow-hidden flex items-center justify-center p-2">
                   {profile.company_logo_dark_url ? (
@@ -559,7 +722,7 @@ export default function ProfilePage() {
                   )}
                 </div>
                 <label className="w-full cursor-pointer inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">
-                  <Upload className="h-3.5 w-3.5" /> Upload Dark Logo
+                  <Upload className="h-3.5 w-3.5" /> {isTr ? "Koyu Logo Yükle" : "Upload Dark Logo"}
                   <input
                     type="file"
                     accept="image/png,image/jpeg,image/webp,image/gif"
@@ -573,21 +736,24 @@ export default function ProfilePage() {
                 </label>
               </div>
             </div>
+
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Organization / Company Name</label>
-              <input value={profile.company_name || ""} onChange={(e) => setProfile({ ...profile, company_name: e.target.value })} className="w-full h-9 rounded-md border border-slate-200 px-3" />
+              <label className="block font-semibold text-slate-700 mb-1">{isTr ? "Kuruluş / Firma Adı" : "Organization / Company Name"}</label>
+              <input value={profile.company_name || ""} onChange={(e) => setProfile({ ...profile, company_name: e.target.value })} className="w-full h-9 rounded-lg border border-slate-200 px-3" />
             </div>
 
             {/* Verified ASNs List */}
             <div className="space-y-2 pt-1">
-              <label className="block font-semibold text-slate-700">Verified ASNs (Synced via PeeringDB or WHOIS 6-Digit Email OTP)</label>
+              <label className="block font-semibold text-slate-700">
+                {isTr ? "Doğrulanmış ASN'ler (PeeringDB veya WHOIS 6 Haneli Kod)" : "Verified ASNs (PeeringDB or WHOIS 6-Digit OTP)"}
+              </label>
               <div className="flex flex-wrap gap-2">
                 {(profile.asns || []).length > 0 ? (
                   (profile.asns || []).map((asn) => {
                     const active = profile.active_asn === asn;
                     return (
-                      <div key={asn} data-no-translate="1" className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono ${active ? "border-sky-600 bg-sky-50 text-sky-800 font-bold" : "border-slate-200 bg-slate-50"}`}>
-                        <button type="button" onClick={() => setProfile({ ...profile, active_asn: asn })} title="Set Active ASN">
+                      <div key={asn} data-no-translate="1" className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono ${active ? "border-emerald-600 bg-emerald-50 text-emerald-800 font-bold" : "border-slate-200 bg-slate-50"}`}>
+                        <button type="button" onClick={() => autoSavePatch((p) => ({ ...p, active_asn: asn }), { active_asn: asn })} title="Set Active ASN">
                           AS{asn}
                         </button>
                         <button type="button" onClick={() => removeAsn(asn)} className="text-slate-400 hover:text-red-600" title="Remove ASN">
@@ -597,21 +763,21 @@ export default function ProfilePage() {
                     );
                   })
                 ) : (
-                  <span className="text-[11px] text-slate-400">No verified ASNs linked yet. Sign in with PeeringDB or verify via WHOIS email below.</span>
+                  <span className="text-[11px] text-slate-400">No verified ASNs linked yet.</span>
                 )}
               </div>
 
               {/* Manual ASN Verification via WHOIS / RDAP Email 6-Digit Code */}
               <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5 mt-2">
                 <div className="font-semibold text-slate-800 flex items-center gap-1.5">
-                  <KeyRound className="h-3.5 w-3.5 text-sky-600" /> Verify &amp; Link ASN via WHOIS Email (6-Digit OTP)
+                  <KeyRound className="h-3.5 w-3.5 text-emerald-700" /> {isTr ? "WHOIS E-posta ile ASN Doğrula (6 Haneli OTP)" : "Verify & Link ASN via WHOIS Email (6-Digit OTP)"}
                 </div>
                 <div className="flex gap-2">
                   <input
                     type="text"
                     value={lookupAsnInput}
                     onChange={(e) => setLookupAsnInput(e.target.value)}
-                    placeholder="Enter ASN (e.g. 64512)"
+                    placeholder="ASN (e.g. 64512)"
                     className="flex-1 h-8 rounded-md border border-slate-200 bg-white px-2.5 font-mono"
                   />
                   <button
@@ -620,7 +786,7 @@ export default function ProfilePage() {
                     onClick={handleAsnLookup}
                     className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-3 text-white font-semibold hover:bg-slate-800 disabled:opacity-60"
                   >
-                    <Search className="h-3.5 w-3.5" /> {lookupBusy ? "Checking..." : "Check WHOIS"}
+                    <Search className="h-3.5 w-3.5" /> {lookupBusy ? "..." : "WHOIS"}
                   </button>
                 </div>
 
@@ -631,36 +797,33 @@ export default function ProfilePage() {
                         AS{asnLookup.asn} — {asnLookup.org_name} {asnLookup.country ? `(${asnLookup.country})` : ""}
                       </span>
                       <span className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${asnLookup.in_peeringdb ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-amber-50 text-amber-800 border border-amber-200"}`}>
-                        {asnLookup.in_peeringdb ? "PeeringDB Listed" : "Not in PeeringDB"}
+                        {asnLookup.in_peeringdb ? "PeeringDB" : "WHOIS"}
                       </span>
                     </div>
 
                     {asnLookup.whois_emails?.length > 0 ? (
                       <>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">Select Official WHOIS / RDAP Email for 6-Digit Code</label>
-                          <div className="flex flex-wrap gap-2">
-                            <select
-                              value={selectedWhoisEmail}
-                              onChange={(e) => setSelectedWhoisEmail(e.target.value)}
-                              className="flex-1 min-w-[200px] h-8 rounded-md border border-slate-200 bg-white px-2.5 font-mono text-[11px]"
-                              data-no-translate="1"
-                            >
-                              {asnLookup.whois_emails.map((item) => (
-                                <option key={item.email} value={item.email}>
-                                  {item.email} ({item.source})
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              disabled={otpBusy}
-                              onClick={handleRequestOtp}
-                              className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-3 text-white font-semibold hover:bg-sky-700 disabled:opacity-60"
-                            >
-                              <Mail className="h-3.5 w-3.5" /> Send 6-Digit Code
-                            </button>
-                          </div>
+                        <div className="flex flex-wrap gap-2">
+                          <select
+                            value={selectedWhoisEmail}
+                            onChange={(e) => setSelectedWhoisEmail(e.target.value)}
+                            className="flex-1 min-w-[180px] h-8 rounded-md border border-slate-200 bg-white px-2.5 font-mono text-[11px]"
+                            data-no-translate="1"
+                          >
+                            {asnLookup.whois_emails.map((item) => (
+                              <option key={item.email} value={item.email}>
+                                {item.email} ({item.source})
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={otpBusy}
+                            onClick={handleRequestOtp}
+                            className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-3 text-white font-semibold hover:bg-emerald-800 disabled:opacity-60"
+                          >
+                            <Mail className="h-3.5 w-3.5" /> {isTr ? "Kod Gönder" : "Send Code"}
+                          </button>
                         </div>
 
                         {otpSentTo && (
@@ -672,7 +835,7 @@ export default function ProfilePage() {
                               value={otpCode}
                               onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
                               placeholder="6-digit code"
-                              className="w-36 h-8 rounded-md border border-slate-200 px-2.5 font-mono text-center tracking-widest"
+                              className="w-32 h-8 rounded-md border border-slate-200 px-2.5 font-mono text-center tracking-widest"
                             />
                             <button
                               type="button"
@@ -680,15 +843,15 @@ export default function ProfilePage() {
                               onClick={handleVerifyOtp}
                               className="rounded-md bg-emerald-600 px-3 py-1.5 text-white font-semibold hover:bg-emerald-700 disabled:opacity-60"
                             >
-                              Verify &amp; Link AS{asnLookup.asn}
+                              {isTr ? "Doğrula" : "Verify"}
                             </button>
-                            <span className="text-[11px] text-slate-500">Sent to <strong data-no-translate="1">{otpSentTo}</strong></span>
+                            <span className="text-[11px] text-slate-500" data-no-translate="1">{otpSentTo}</span>
                           </div>
                         )}
                       </>
                     ) : (
                       <div className="text-[11px] text-amber-700">
-                        No public WHOIS/RDAP contact email was found for AS{asnLookup.asn}. Sign in via PeeringDB OAuth to link this ASN automatically.
+                        No public WHOIS/RDAP contact email found for AS{asnLookup.asn}.
                       </div>
                     )}
                   </div>
@@ -696,300 +859,197 @@ export default function ProfilePage() {
               </div>
             </div>
           </div>
-        </div>
+        </form>
+      )}
 
-        {/* Legal & Interconnection Contract Details */}
-        <section id="legal-contract" className="scroll-mt-20 rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <FileText className="h-4 w-4 text-sky-600" /> Legal &amp; Interconnection Contract Details
-              </h2>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Auto-populates your official IXP Interconnection Agreement PDF, Annex A routing details, and authorized signatory block.
-              </p>
+      {/* ================================================================= */}
+      {/* TAB 2: PUBLIC PROFILE CARD, PEERINGDB CONTACTS, SOCIAL & IXPS     */}
+      {/* ================================================================= */}
+      {activeTab === "card" && (
+        <form onSubmit={save} className="space-y-5">
+          {/* Cover Media & Basic Card Info */}
+          <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Globe className="h-4 w-4 text-emerald-700" />
+                  {isTr ? "Herkese Açık Ağ Profil Kartı" : "Public Member Network Card"}
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {isTr
+                    ? "Görünürlük ayarlarını 'Görünürlük & Gizlilik' sekmesinden anında açıp kapatabilirsiniz."
+                    : "Manage per-field visibility switches anytime in the Visibility & Privacy tab."}
+                </p>
+              </div>
+              <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2">
+                <span className="font-bold text-slate-800">
+                  {profile.public_profile_enabled
+                    ? (isTr ? "Profil Herkese Açık" : "Public Profile ON")
+                    : (isTr ? "Profil Gizli" : "Public Profile OFF")}
+                </span>
+                <SwitchToggle
+                  checked={Boolean(profile.public_profile_enabled)}
+                  onChange={togglePublicProfile}
+                  label="Toggle Public Profile"
+                />
+              </div>
             </div>
-            <Link
-              to="/contracts"
-              className="inline-flex items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-3 py-1.5 font-semibold text-sky-700 hover:bg-sky-100 transition-colors"
-            >
-              <span>View Interconnection Agreement PDF</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
-          </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Tax / Registration ID</label>
-              <input
-                value={profile.legal_tax_id || ""}
-                onChange={(e) => setProfile({ ...profile, legal_tax_id: e.target.value })}
-                placeholder="VAT / EIN / Reg No."
-                className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">IRR AS-SET</label>
-              <input
-                value={profile.as_set || ""}
-                onChange={(e) => setProfile({ ...profile, as_set: e.target.value })}
-                placeholder="AS-EXAMPLE"
-                className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Authorized Signatory Name</label>
-              <input
-                value={profile.legal_signatory_name || ""}
-                onChange={(e) => setProfile({ ...profile, legal_signatory_name: e.target.value })}
-                placeholder="Jane Doe"
-                className="w-full h-9 rounded-md border border-slate-200 px-3"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Signatory Title</label>
-              <input
-                value={profile.legal_signatory_title || ""}
-                onChange={(e) => setProfile({ ...profile, legal_signatory_title: e.target.value })}
-                placeholder="Chief Executive Officer / CTO"
-                className="w-full h-9 rounded-md border border-slate-200 px-3"
-              />
-            </div>
-            <div className="md:col-span-2 lg:col-span-4">
-              <label className="block font-semibold text-slate-700 mb-1">Registered Legal Address</label>
-              <input
-                value={profile.legal_address || ""}
-                onChange={(e) => setProfile({ ...profile, legal_address: e.target.value })}
-                placeholder="Street, Suite, Postal Code, City, Country"
-                className="w-full h-9 rounded-md border border-slate-200 px-3"
-              />
-            </div>
-          </div>
-        </section>
-
-        {/* PUBLIC MEMBER NETWORK CARD STUDIO (Cover Image/GIF/MP4 + 10 Granular Visibility Switchers) */}
-        <section id="public-card" className="scroll-mt-20 rounded-xl border border-slate-200 bg-white p-5 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <Globe className="h-4 w-4 text-sky-600" /> Public Member Network Card &amp; Rich Media Profile
-              </h2>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Share a professional public network card with live traffic metrics, cover banner (PNG/JPG/WEBP/GIF/MP4), and per-field visibility switches.
-              </p>
-            </div>
-            <label className="inline-flex items-center gap-2.5 rounded-full border border-slate-200 bg-slate-50 px-3.5 py-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={Boolean(profile.public_profile_enabled)}
-                onChange={(e) => setProfile({ ...profile, public_profile_enabled: e.target.checked })}
-                className="h-4 w-4 accent-sky-600"
-              />
-              <span className="font-bold text-slate-900">
-                {profile.public_profile_enabled ? "Public Profile ACTIVE" : "Public Profile PRIVATE"}
-              </span>
-            </label>
-          </div>
-
-          {/* Cover Media Preview & Upload (Image / GIF / MP4 up to 15 MB) */}
-          <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-900">
-            <div className="relative h-44 w-full flex items-center justify-center bg-gradient-to-r from-slate-900 via-slate-800 to-sky-950">
-              {profile.cover_media_url ? (
-                profile.cover_media_type === "video" || /\.mp4(\?|$)/i.test(profile.cover_media_url) ? (
-                  <video
-                    src={profile.cover_media_url}
-                    autoPlay
-                    loop
-                    muted
-                    playsInline
-                    className="h-full w-full object-cover"
-                  />
+            {/* Cover Media Preview & Upload */}
+            <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-900">
+              <div className="relative h-40 w-full flex items-center justify-center bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-950">
+                {profile.cover_media_url ? (
+                  profile.cover_media_type === "video" || /\.mp4(\?|$)/i.test(profile.cover_media_url) ? (
+                    <video src={profile.cover_media_url} autoPlay loop muted playsInline className="h-full w-full object-cover" />
+                  ) : (
+                    <img src={profile.cover_media_url} alt="Profile cover" className="h-full w-full object-cover" />
+                  )
                 ) : (
-                  <img src={profile.cover_media_url} alt="Profile cover" className="h-full w-full object-cover" />
-                )
-              ) : (
-                <div className="text-center text-slate-400 space-y-1">
-                  <Film className="h-7 w-7 mx-auto opacity-70" />
-                  <div className="text-xs font-semibold">No Cover Media Uploaded Yet</div>
-                  <div className="text-[11px] opacity-80">Supports PNG, JPG, WEBP, Animated GIF, and Looping MP4 (max 15 MB)</div>
+                  <div className="text-center text-slate-400 space-y-1">
+                    <Film className="h-7 w-7 mx-auto opacity-70" />
+                    <div className="text-xs font-semibold">{isTr ? "Kapak Medyası Yok" : "No Cover Media Uploaded"}</div>
+                    <div className="text-[11px] opacity-80">PNG, JPG, WEBP, GIF, MP4 (max 15 MB)</div>
+                  </div>
+                )}
+                <label className="absolute bottom-3 right-3 cursor-pointer inline-flex items-center gap-1.5 rounded-lg bg-slate-950/80 backdrop-blur px-3 py-1.5 font-semibold text-white border border-white/20 hover:bg-slate-900">
+                  <Upload className="h-3.5 w-3.5" /> {isTr ? "Kapak Yükle" : "Upload Cover"}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif,video/mp4"
+                    className="hidden"
+                    onChange={(e) => uploadMedia("cover", e.target.files?.[0])}
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">{isTr ? "Profil URL Adresi" : "Public Card URL Slug"}</label>
+                <div className="flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden">
+                  <span className="bg-slate-50 px-2.5 h-9 inline-flex items-center text-slate-500 font-mono border-r border-slate-200">/u/</span>
+                  <input
+                    value={profile.public_slug || ""}
+                    onChange={(e) => setProfile({ ...profile, public_slug: e.target.value })}
+                    placeholder="my-network"
+                    className="flex-1 h-9 px-2.5 font-mono outline-none"
+                  />
                 </div>
-              )}
-              <label className="absolute bottom-3 right-3 cursor-pointer inline-flex items-center gap-1.5 rounded-lg bg-slate-950/80 backdrop-blur px-3 py-1.5 font-semibold text-white border border-white/20 hover:bg-slate-900">
-                <Upload className="h-3.5 w-3.5" /> Upload Cover (Image / GIF / MP4)
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">{isTr ? "Kısa Slogan" : "Network Tagline"}</label>
                 <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/gif,video/mp4"
-                  className="hidden"
-                  onChange={(e) => uploadMedia("cover", e.target.files?.[0])}
+                  value={profile.profile_tagline || ""}
+                  onChange={(e) => setProfile({ ...profile, profile_tagline: e.target.value })}
+                  placeholder="Low-latency Carrier & Cloud Backbone"
+                  className="w-full h-9 rounded-lg border border-slate-200 px-3"
                 />
-              </label>
-            </div>
-          </div>
-
-          {/* Slug & Rich Card Metadata */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Public Card URL Slug</label>
-              <div className="flex items-center rounded-md border border-slate-200 bg-white overflow-hidden">
-                <span className="bg-slate-50 px-2.5 h-9 inline-flex items-center text-slate-500 font-mono border-r border-slate-200">/u/</span>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">{isTr ? "Web Sitesi" : "Website URL"}</label>
                 <input
-                  value={profile.public_slug || ""}
-                  onChange={(e) => setProfile({ ...profile, public_slug: e.target.value })}
-                  placeholder="my-network"
-                  className="flex-1 h-9 px-2.5 font-mono outline-none"
+                  value={profile.profile_website || ""}
+                  onChange={(e) => setProfile({ ...profile, profile_website: e.target.value })}
+                  placeholder="https://example.net"
+                  className="w-full h-9 rounded-lg border border-slate-200 px-3 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">{isTr ? "Konum / Ana PoP" : "Location / Primary PoP"}</label>
+                <input
+                  value={profile.profile_location || ""}
+                  onChange={(e) => setProfile({ ...profile, profile_location: e.target.value })}
+                  placeholder="Istanbul, TR"
+                  className="w-full h-9 rounded-lg border border-slate-200 px-3"
                 />
               </div>
             </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Network Tagline</label>
-              <input
-                value={profile.profile_tagline || ""}
-                onChange={(e) => setProfile({ ...profile, profile_tagline: e.target.value })}
-                placeholder="Low-latency Carrier & Cloud Backbone"
-                className="w-full h-9 rounded-md border border-slate-200 px-3"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Website URL</label>
-              <input
-                value={profile.profile_website || ""}
-                onChange={(e) => setProfile({ ...profile, profile_website: e.target.value })}
-                placeholder="https://example.net"
-                className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Location / Primary PoP</label>
-              <input
-                value={profile.profile_location || ""}
-                onChange={(e) => setProfile({ ...profile, profile_location: e.target.value })}
-                placeholder="Frankfurt, DE"
-                className="w-full h-9 rounded-md border border-slate-200 px-3"
-              />
-            </div>
-          </div>
 
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Public Network Bio / Peering Overview</label>
-            <textarea
-              rows={3}
-              value={profile.profile_bio || ""}
-              onChange={(e) => setProfile({ ...profile, profile_bio: e.target.value })}
-              placeholder="Describe your autonomous system, peering policy, PoP presence, and interconnection details..."
-              className="w-full rounded-md border border-slate-200 p-3"
-            />
-          </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">{isTr ? "Ağ Hakkında / Peering Özeti" : "Public Network Bio / Peering Overview"}</label>
+              <textarea
+                rows={3}
+                value={profile.profile_bio || ""}
+                onChange={(e) => setProfile({ ...profile, profile_bio: e.target.value })}
+                placeholder="Describe your autonomous system, peering policy, PoP presence..."
+                className="w-full rounded-lg border border-slate-200 p-3"
+              />
+            </div>
+          </section>
 
-          {/* 10 Granular Visibility Switchers */}
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                <Eye className="h-4 w-4 text-sky-600" /> Public Card Visibility Switchers
-              </div>
-              {profile.public_profile_enabled && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(publicUrl);
-                    toast({ icon: "success", title: "Public Card URL Copied" });
-                  }}
-                  className="inline-flex items-center gap-1 text-[11px] font-mono text-sky-700 hover:underline"
-                  data-no-translate="1"
-                >
-                  <Copy className="h-3 w-3" /> {publicUrl}
+          {/* PeeringDB-style Extra Contact Details & Social Media */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                  <Mail className="h-4 w-4 text-emerald-700" /> {isTr ? "Ek İletişim Bilgileri" : "Contact Details"}
+                </div>
+                <button type="button" onClick={() => switchTab("privacy")} className="text-[11px] font-semibold text-emerald-700 hover:underline">
+                  {isTr ? "Görünürlük Ayarları →" : "Visibility Switches →"}
                 </button>
-              )}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-              {VISIBILITY_SWITCHES.map((item) => {
-                const rawVal = profile.profile_visibility?.[item.k];
-                const on = rawVal === undefined ? Boolean(item.def) : Boolean(rawVal);
-                return (
-                  <label
-                    key={item.k}
-                    className={`flex items-center gap-2 rounded-lg border p-2.5 cursor-pointer transition-colors ${
-                      on ? "border-sky-200 bg-sky-50/50" : "border-slate-200 bg-slate-50/50 opacity-75"
-                    }`}
-                  >
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {[
+                  { k: "noc_email", label: "NOC Email", ph: "noc@example.net" },
+                  { k: "peering_email", label: "Peering Email", ph: "peering@example.net" },
+                  { k: "abuse_email", label: "Abuse Email", ph: "abuse@example.net" },
+                  { k: "phone", label: isTr ? "Telefon" : "Phone", ph: "+90 555 000 0000" },
+                  { k: "looking_glass_url", label: "Looking Glass URL", ph: "https://lg.example.net", full: true },
+                ].map((f) => (
+                  <div key={f.k} className={f.full ? "sm:col-span-2" : ""}>
+                    <label className="block font-semibold text-slate-700 mb-1">{f.label}</label>
                     <input
-                      type="checkbox"
-                      checked={on}
+                      value={profile.contact_details?.[f.k] || ""}
                       onChange={(e) =>
                         setProfile({
                           ...profile,
-                          profile_visibility: { ...(profile.profile_visibility || {}), [item.k]: e.target.checked },
+                          contact_details: { ...(profile.contact_details || {}), [f.k]: e.target.value },
                         })
                       }
-                      className="h-4 w-4 accent-sky-600 shrink-0"
+                      placeholder={f.ph}
+                      className="w-full h-9 rounded-lg border border-slate-200 px-3 font-mono"
                     />
-                    <span className="font-semibold text-slate-800 leading-tight">{item.label}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
+                  </div>
+                ))}
+              </div>
+            </section>
 
-          {/* PeeringDB-style Extra Contact Details */}
-          <div className="space-y-3 pt-3 border-t border-slate-100">
-            <div className="font-bold text-slate-900 flex items-center gap-1.5">
-              <Mail className="h-4 w-4 text-sky-600" /> PeeringDB-Style Contact Details (Hidden by default until toggled ON above)
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {[
-                { k: "noc_email", label: "NOC Email", ph: "noc@example.net" },
-                { k: "peering_email", label: "Peering Email", ph: "peering@example.net" },
-                { k: "abuse_email", label: "Abuse Email", ph: "abuse@example.net" },
-                { k: "phone", label: "Public / NOC Phone", ph: "+1 555 0100" },
-                { k: "looking_glass_url", label: "Looking Glass URL", ph: "https://lg.example.net" },
-              ].map((f) => (
-                <div key={f.k}>
-                  <label className="block font-semibold text-slate-700 mb-1">{f.label}</label>
-                  <input
-                    value={profile.contact_details?.[f.k] || ""}
-                    onChange={(e) =>
-                      setProfile({
-                        ...profile,
-                        contact_details: { ...(profile.contact_details || {}), [f.k]: e.target.value },
-                      })
-                    }
-                    placeholder={f.ph}
-                    className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono"
-                  />
+            <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                  <Globe className="h-4 w-4 text-emerald-700" /> {isTr ? "Sosyal Medya Hesapları" : "Social Media Accounts"}
                 </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Social Media Accounts */}
-          <div className="space-y-3 pt-3 border-t border-slate-100">
-            <div className="font-bold text-slate-900 flex items-center gap-1.5">
-              <Globe className="h-4 w-4 text-sky-600" /> Social Media Accounts (Hidden by default until toggled ON above)
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {SOCIAL_FIELDS.map((f) => (
-                <div key={f.k}>
-                  <label className="block font-semibold text-slate-700 mb-1">{f.label}</label>
-                  <input
-                    value={profile.social_links?.[f.k] || ""}
-                    onChange={(e) =>
-                      setProfile({
-                        ...profile,
-                        social_links: { ...(profile.social_links || {}), [f.k]: e.target.value },
-                      })
-                    }
-                    placeholder={f.ph}
-                    className="w-full h-9 rounded-md border border-slate-200 px-3 font-mono"
-                  />
-                </div>
-              ))}
-            </div>
+                <button type="button" onClick={() => switchTab("privacy")} className="text-[11px] font-semibold text-emerald-700 hover:underline">
+                  {isTr ? "Görünürlük Ayarları →" : "Visibility Switches →"}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {SOCIAL_FIELDS.map((f) => (
+                  <div key={f.k}>
+                    <label className="block font-semibold text-slate-700 mb-1">{f.label}</label>
+                    <input
+                      value={profile.social_links?.[f.k] || ""}
+                      onChange={(e) =>
+                        setProfile({
+                          ...profile,
+                          social_links: { ...(profile.social_links || {}), [f.k]: e.target.value },
+                        })
+                      }
+                      placeholder={f.ph}
+                      className="w-full h-9 rounded-lg border border-slate-200 px-3 font-mono"
+                    />
+                  </div>
+                ))}
+              </div>
+            </section>
           </div>
 
           {/* PeeringDB-style IX Connections Manager */}
-          <div className="space-y-3 pt-3 border-t border-slate-100">
+          <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                <Server className="h-4 w-4 text-sky-600" /> Public Peering IX Connections (Local VER-IX visible by default)
+              <div className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                <Server className="h-4 w-4 text-emerald-700" />
+                {isTr ? "IXP Bağlantıları (VER-IX varsayılan aktif)" : "Public Peering IX Connections (Local IX visible by default)"}
               </div>
               <button
                 type="button"
@@ -1011,9 +1071,9 @@ export default function ProfilePage() {
                   ];
                   setProfile({ ...profile, ix_connections: next });
                 }}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 px-2.5 py-1.5 font-semibold text-slate-700"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 px-3 py-1.5 font-semibold text-slate-700"
               >
-                <Plus className="h-3.5 w-3.5" /> Add IX Connection
+                <Plus className="h-3.5 w-3.5" /> {isTr ? "IX Bağlantısı Ekle" : "Add IX Connection"}
               </button>
             </div>
             <div className="space-y-2">
@@ -1068,25 +1128,17 @@ export default function ProfilePage() {
                     className="sm:col-span-2 h-8 rounded border border-slate-200 bg-white px-2 font-mono disabled:opacity-70"
                   />
                   <div className="sm:col-span-2 flex items-center justify-end gap-2">
-                    <label className="inline-flex items-center gap-1 cursor-pointer text-[11px] font-semibold">
-                      <input
-                        type="checkbox"
-                        checked={ix.visible !== false}
-                        onChange={(e) => {
-                          const next = [...(profile.ix_connections || [])];
-                          next[idx] = { ...ix, visible: e.target.checked };
-                          setProfile({ ...profile, ix_connections: next });
-                        }}
-                        className="accent-emerald-600"
-                      />
-                      Show
-                    </label>
+                    <SwitchToggle
+                      checked={ix.visible !== false}
+                      onChange={(val) => toggleIxVisibility(idx, val)}
+                      label={`Show ${ix.name || "IX"}`}
+                    />
                     {!ix.is_local_ix && (
                       <button
                         type="button"
                         onClick={() => {
                           const next = (profile.ix_connections || []).filter((_, i) => i !== idx);
-                          setProfile({ ...profile, ix_connections: next });
+                          autoSavePatch((p) => ({ ...p, ix_connections: next }), { ix_connections: next });
                         }}
                         className="text-slate-400 hover:text-red-600 p-1"
                         title="Remove"
@@ -1099,137 +1151,381 @@ export default function ProfilePage() {
               ))}
               {(!profile.ix_connections || profile.ix_connections.length === 0) && (
                 <div className="text-[11px] text-slate-400">
-                  Link your ASN above to auto-populate your local exchange connection, or click &quot;Add IX Connection&quot;.
+                  {isTr ? "ASN'nizi bağladığınızda yerel IX bağlantınız otomatik gelir." : "Link your ASN to auto-populate your local exchange connection."}
                 </div>
               )}
             </div>
-          </div>
-        </section>
+          </section>
+        </form>
+      )}
 
-        {/* Notification Personalization + GDPR Deletion */}
-        <section id="notifications" className="scroll-mt-20 rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-          <h2 className="text-sm font-bold text-slate-900">Notification Preferences &amp; Privacy</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {[
-              { k: "email", label: "Receive Email Notifications" },
-              { k: "tickets", label: "Ticket Reply Alerts" },
-              { k: "announcements", label: "Exchange Announcements" },
-              { k: "sound", label: "Alert Sound Chimes" },
-            ].map((item) => (
-              <label key={item.k} className="flex items-center gap-2.5 rounded-lg border border-slate-200 p-3 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={profile.notify_prefs?.[item.k] !== false}
-                  onChange={(e) => setProfile({ ...profile, notify_prefs: { ...(profile.notify_prefs || {}), [item.k]: e.target.checked } })}
-                  className="h-4 w-4 accent-sky-600"
-                />
-                <span className="font-semibold text-slate-800">{item.label}</span>
-              </label>
-            ))}
-          </div>
-          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-slate-500">Need to close your operator account under GDPR Right to Erasure?</span>
-            <button type="button" onClick={requestDelete} className="rounded-md border border-red-200 bg-red-50 px-3 py-1.5 font-semibold text-red-700 hover:bg-red-100">
-              Request Account Deletion
-            </button>
-          </div>
-        </section>
-      </form>
+      {/* ================================================================= */}
+      {/* TAB 3: DEDICATED VISIBILITY & PRIVACY SWITCHERS (INSTANT AUTO-SAVE)*/}
+      {/* ================================================================= */}
+      {activeTab === "privacy" && (
+        <div className="space-y-5">
+          {/* Master Public Profile Card Switch */}
+          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                {profile.public_profile_enabled ? (
+                  <Eye className="h-4 w-4 text-emerald-600" />
+                ) : (
+                  <EyeOff className="h-4 w-4 text-slate-400" />
+                )}
+                {isTr ? "Herkese Açık Profil Kartı" : "Public Profile Card Access"}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                {isTr
+                  ? "Bu ekrandaki tüm aç/kapa anahtarları değiştirdiğiniz anda otomatik kaydedilir."
+                  : "Every toggle on this screen saves automatically the instant you flip it."}
+              </p>
+              {profile.public_profile_enabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(publicUrl);
+                    toast({ icon: "success", title: isTr ? "Profil Linki Kopyalandı" : "Public Card URL Copied" });
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-700 hover:underline pt-1"
+                  data-no-translate="1"
+                >
+                  <Copy className="h-3 w-3" /> {publicUrl}
+                </button>
+              )}
+            </div>
+            <SwitchToggle
+              checked={Boolean(profile.public_profile_enabled)}
+              onChange={togglePublicProfile}
+              label="Enable Public Profile"
+            />
+          </section>
 
-      {/* SELF-HOSTED MEMBER ASN SPEED TEST NODE STUDIO (1-Line Bash Installer) */}
-      {stMeta.speedtest_enabled && stMeta.allow_member_nodes && (
-        <section id="speedtest-nodes" className="scroll-mt-20 rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* Group 1: Contact & Social Privacy (Default OFF) */}
+          <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 shadow-sm">
             <div>
-              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <Gauge className="h-4 w-4 text-sky-600" /> {t("Host Your Own ASN Speed Test Node (1-Line Bash Agent)")}
+              <h2 className="text-sm font-bold text-slate-900">
+                {isTr ? "İletişim & Sosyal Medya Görünürlüğü (Varsayılan Gizli)" : "Contact & Social Visibility (Hidden by Default)"}
               </h2>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                {t("Deploy a lightweight Speed Test server on any Linux VPS for your verified ASN. Once running, it automatically appears in the exchange Speed Test node list and reports its NIC link speed on heartbeat.")}
+                {isTr
+                  ? "Yalnızca açık konuma getirdiğiniz iletişim ve sosyal medya alanları profil kartınızda gösterilir."
+                  : "Only contact and social fields toggled ON below are exposed on your public profile."}
               </p>
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {VISIBILITY_CONTACT_SWITCHES.map((item) => {
+                const rawVal = profile.profile_visibility?.[item.k];
+                const on = rawVal === undefined ? Boolean(item.def) : Boolean(rawVal);
+                return (
+                  <div
+                    key={item.k}
+                    className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 transition-colors ${
+                      on ? "border-emerald-200 bg-emerald-50/40" : "border-slate-200 bg-slate-50/50"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 truncate">{isTr ? item.labelTr : item.label}</div>
+                      <div className="text-[10px] text-slate-500 mt-0.5">
+                        {on ? (isTr ? "Herkese Görünür" : "Visible") : (isTr ? "Gizli" : "Hidden")}
+                      </div>
+                    </div>
+                    <SwitchToggle
+                      checked={on}
+                      onChange={(val) => toggleVisibilityKey(item.k, val)}
+                      label={item.label}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Group 2: Visual & Network Card Elements */}
+          <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 shadow-sm">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                {isTr ? "Ağ & Profil Kartı Bölümleri" : "Network & Visual Card Sections"}
+              </h2>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                {isTr ? "Profil kartınızda görünecek görsel ve teknik ağ modüllerini seçin." : "Choose which visual and technical network blocks appear on your public card."}
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {VISIBILITY_NETWORK_SWITCHES.map((item) => {
+                const rawVal = profile.profile_visibility?.[item.k];
+                const on = rawVal === undefined ? Boolean(item.def) : Boolean(rawVal);
+                return (
+                  <div
+                    key={item.k}
+                    className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 transition-colors ${
+                      on ? "border-emerald-200 bg-emerald-50/40" : "border-slate-200 bg-slate-50/50"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 truncate">{isTr ? item.labelTr : item.label}</div>
+                      <div className="text-[10px] text-slate-500 mt-0.5">
+                        {on ? (isTr ? "Görünür" : "Visible") : (isTr ? "Gizli" : "Hidden")}
+                      </div>
+                    </div>
+                    <SwitchToggle
+                      checked={on}
+                      onChange={(val) => toggleVisibilityKey(item.k, val)}
+                      label={item.label}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 4: SECURITY (2FA), NOTIFICATIONS, LEGAL CONTRACT & GDPR       */}
+      {/* ================================================================= */}
+      {activeTab === "security" && (
+        <div className="space-y-5">
+          {/* Security & 2FA */}
+          <section id="security" className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                <h2 className="text-sm font-bold text-slate-900">
+                  {isTr ? "İki Aşamalı Doğrulama (2FA)" : "Security & 2FA (Google Authenticator & Email OTP)"}
+                </h2>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${isTotpEnabled ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-slate-100 text-slate-600 border border-slate-200"}`}>
+                  {isTotpEnabled ? "TOTP ACTIVE" : "TOTP OFF"}
+                </span>
+                <span className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${isEmail2faEnabled ? "bg-sky-50 text-sky-700 border border-sky-200" : "bg-slate-100 text-slate-600 border border-slate-200"}`}>
+                  {isEmail2faEnabled ? "EMAIL 2FA ACTIVE" : "EMAIL 2FA OFF"}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Method 1: Google Authenticator TOTP */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                    <KeyRound className="h-4 w-4 text-emerald-600" /> Google Authenticator (TOTP)
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  RFC 6238 time-based 6-digit codes via Google Authenticator, 1Password, Authy, or Bitwarden.
+                </p>
+
+                {isTotpEnabled ? (
+                  <div className="space-y-3">
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-900">
+                      Protected with RFC 6238 Google Authenticator 2FA (<strong data-no-translate="1">{profile.email}</strong>).
+                    </div>
+                    <button type="button" onClick={disable2FA} disabled={totpBusy} className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50">
+                      {totpBusy ? "Processing..." : "Disable Google Authenticator"}
+                    </button>
+                  </div>
+                ) : !totpData ? (
+                  <button type="button" onClick={start2FA} disabled={totpBusy} className="rounded-lg bg-slate-900 px-4 py-2 font-semibold text-white hover:bg-slate-800 disabled:opacity-50">
+                    {totpBusy ? "Generating QR..." : "Generate Google Authenticator QR Code"}
+                  </button>
+                ) : (
+                  <form onSubmit={confirm2FA} className="space-y-3 rounded-lg border border-sky-200 bg-sky-50/40 p-4">
+                    <div className="flex flex-col sm:flex-row items-center gap-4">
+                      <img src={totpData.qr_svg} alt="Google Authenticator QR" className="h-36 w-36 rounded-lg border border-slate-200 bg-white p-2 shrink-0" />
+                      <div className="space-y-2 min-w-0">
+                        <div className="font-bold text-slate-900">1. Scan with Google Authenticator</div>
+                        <code data-no-translate="1" className="block rounded bg-white border border-slate-200 px-2.5 py-1.5 font-mono text-[11px] select-all break-all">
+                          {totpData.secret}
+                        </code>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        required
+                        maxLength={6}
+                        inputMode="numeric"
+                        value={totpCode}
+                        onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ""))}
+                        placeholder="6-digit code"
+                        className="flex-1 min-w-[140px] h-9 rounded-md border border-slate-200 px-3 font-mono text-center tracking-widest"
+                      />
+                      <button type="submit" disabled={totpBusy} className="rounded-md bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
+                        {totpBusy ? "Verifying..." : "Verify"}
+                      </button>
+                      <button type="button" onClick={() => { setTotpData(null); setTotpCode(""); }} className="rounded-md border border-slate-200 bg-white px-3 py-2 font-semibold text-slate-700">
+                        {t("btn.cancel")}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              {/* Method 2: Email 6-Digit 2FA Auto-Save Switcher */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-2">
+                  <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                    <Mail className="h-4 w-4 text-sky-600" /> Email 6-Digit 2FA
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Receive a one-time 6-digit security verification code at <strong className="font-mono text-slate-800" data-no-translate="1">{profile.email}</strong> on login.
+                  </p>
+                </div>
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3">
+                  <div>
+                    <div className="font-semibold text-slate-900">{isTr ? "Girişte E-posta Kodu İste" : "Require Email 6-Digit Code"}</div>
+                    <div className="text-[11px] text-slate-500">
+                      {isEmail2faEnabled ? (isTr ? "Aktif — otomatik kaydedildi." : "Active — auto-saved.") : (isTr ? "Kapalı" : "Off")}
+                    </div>
+                  </div>
+                  <SwitchToggle
+                    checked={isEmail2faEnabled}
+                    onChange={toggleEmail2FA}
+                    disabled={email2faBusy}
+                    tone="sky"
+                    label="Toggle Email 2FA"
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Auto-Save Notification Preferences */}
+          <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 shadow-sm">
+            <div className="flex items-center gap-2 font-bold text-sm text-slate-900">
+              <Bell className="h-4 w-4 text-emerald-700" />
+              {isTr ? "Bildirim Tercihleri (Otomatik Kayıt)" : "Notification Preferences (Auto-Saved)"}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {[
+                { k: "email", label: "Email Notifications", labelTr: "E-posta Bildirimleri" },
+                { k: "tickets", label: "Ticket Reply Alerts", labelTr: "Destek Talebi Yanıtları" },
+                { k: "announcements", label: "Exchange Announcements", labelTr: "Exchange Duyuruları" },
+                { k: "sound", label: "Alert Sound Chimes", labelTr: "Bildirim Sesleri" },
+              ].map((item) => {
+                const on = profile.notify_prefs?.[item.k] !== false;
+                return (
+                  <div
+                    key={item.k}
+                    className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 ${
+                      on ? "border-emerald-200 bg-emerald-50/40" : "border-slate-200 bg-slate-50/50"
+                    }`}
+                  >
+                    <span className="font-semibold text-slate-800">{isTr ? item.labelTr : item.label}</span>
+                    <SwitchToggle
+                      checked={on}
+                      onChange={(val) => toggleNotifyPref(item.k, val)}
+                      label={item.label}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Legal & Interconnection Contract Details */}
+          <form onSubmit={save} className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <FileText className="h-4 w-4 text-emerald-700" /> {isTr ? "Resmi Sözleşme & Kurumsal Bilgiler" : "Legal & Interconnection Contract Details"}
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Auto-populates your official IXP Interconnection Agreement PDF, Annex A routing details, and signatory block.
+                </p>
+              </div>
+              <Link
+                to="/contracts"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-700 hover:bg-emerald-100"
+              >
+                <span>{isTr ? "Sözleşme PDF'ini Gör" : "View Agreement PDF"}</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Tax / Registration ID</label>
+                <input value={profile.legal_tax_id || ""} onChange={(e) => setProfile({ ...profile, legal_tax_id: e.target.value })} placeholder="VAT / EIN / Reg No." className="w-full h-9 rounded-lg border border-slate-200 px-3 font-mono" />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">IRR AS-SET</label>
+                <input value={profile.as_set || ""} onChange={(e) => setProfile({ ...profile, as_set: e.target.value })} placeholder="AS-EXAMPLE" className="w-full h-9 rounded-lg border border-slate-200 px-3 font-mono" />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Authorized Signatory Name</label>
+                <input value={profile.legal_signatory_name || ""} onChange={(e) => setProfile({ ...profile, legal_signatory_name: e.target.value })} placeholder="Jane Doe" className="w-full h-9 rounded-lg border border-slate-200 px-3" />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Signatory Title</label>
+                <input value={profile.legal_signatory_title || ""} onChange={(e) => setProfile({ ...profile, legal_signatory_title: e.target.value })} placeholder="CEO / CTO" className="w-full h-9 rounded-lg border border-slate-200 px-3" />
+              </div>
+              <div className="md:col-span-2 lg:col-span-4">
+                <label className="block font-semibold text-slate-700 mb-1">Registered Legal Address</label>
+                <input value={profile.legal_address || ""} onChange={(e) => setProfile({ ...profile, legal_address: e.target.value })} placeholder="Street, Suite, Postal Code, City, Country" className="w-full h-9 rounded-lg border border-slate-200 px-3" />
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-slate-500">{isTr ? "GDPR kapsamında hesabınızı silmek ister misiniz?" : "Need to close your operator account under GDPR Right to Erasure?"}</span>
+              <button type="button" onClick={requestDelete} className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 font-semibold text-red-700 hover:bg-red-100">
+                {isTr ? "Hesap Silme Talebi Gönder" : "Request Account Deletion"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 5: SELF-HOSTED MEMBER ASN SPEED TEST NODES                    */}
+      {/* ================================================================= */}
+      {activeTab === "speedtest" && stMeta.speedtest_enabled && stMeta.allow_member_nodes && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 shadow-sm">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Gauge className="h-4 w-4 text-emerald-700" /> {t("Host Your Own ASN Speed Test Node (1-Line Bash Agent)")}
+            </h2>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              {t("Deploy a lightweight Speed Test server on any Linux VPS for your verified ASN.")}
+            </p>
           </div>
 
           <form onSubmit={createSpeedNode} className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
               <div className="lg:col-span-2">
                 <label className="block font-semibold text-slate-700 mb-1">{t("Node Name")}</label>
-                <input
-                  required
-                  value={nodeForm.name}
-                  onChange={(e) => setNodeForm({ ...nodeForm, name: e.target.value })}
-                  placeholder="AS64512 Frankfurt Speed"
-                  className="w-full h-9 rounded-md border border-slate-200 bg-white px-2.5"
-                />
+                <input required value={nodeForm.name} onChange={(e) => setNodeForm({ ...nodeForm, name: e.target.value })} placeholder="AS64512 Speed" className="w-full h-9 rounded-md border border-slate-200 bg-white px-2.5" />
               </div>
               <div className="lg:col-span-2">
                 <label className="block font-semibold text-slate-700 mb-1">{t("Verified ASN")}</label>
-                <select
-                  value={nodeForm.asn}
-                  onChange={(e) => setNodeForm({ ...nodeForm, asn: e.target.value })}
-                  className="w-full h-9 rounded-md border border-slate-200 bg-white px-2.5 font-mono"
-                >
+                <select value={nodeForm.asn} onChange={(e) => setNodeForm({ ...nodeForm, asn: e.target.value })} className="w-full h-9 rounded-md border border-slate-200 bg-white px-2.5 font-mono">
                   <option value="">{t("Account Default")}</option>
-                  {(profile.asns || []).map((a) => (
-                    <option key={a} value={a}>AS{a}</option>
-                  ))}
+                  {(profile.asns || []).map((a) => (<option key={a} value={a}>AS{a}</option>))}
                 </select>
               </div>
               <div className="lg:col-span-2">
                 <label className="block font-semibold text-slate-700 mb-1">{t("VPS Host / IP")}</label>
-                <input
-                  required
-                  value={nodeForm.host}
-                  onChange={(e) => setNodeForm({ ...nodeForm, host: e.target.value })}
-                  placeholder="speed.mynetwork.net"
-                  className="w-full h-9 rounded-md border border-slate-200 bg-white px-2.5 font-mono"
-                />
+                <input required value={nodeForm.host} onChange={(e) => setNodeForm({ ...nodeForm, host: e.target.value })} placeholder="speed.mynetwork.net" className="w-full h-9 rounded-md border border-slate-200 bg-white px-2.5 font-mono" />
               </div>
               <div className="lg:col-span-1">
                 <label className="block font-semibold text-slate-700 mb-1">{t("Port")}</label>
-                <input
-                  type="number"
-                  value={nodeForm.port}
-                  onChange={(e) => setNodeForm({ ...nodeForm, port: Number(e.target.value) })}
-                  className="w-full h-9 rounded-md border border-slate-200 bg-white px-2 font-mono"
-                />
+                <input type="number" value={nodeForm.port} onChange={(e) => setNodeForm({ ...nodeForm, port: Number(e.target.value) })} className="w-full h-9 rounded-md border border-slate-200 bg-white px-2 font-mono" />
               </div>
               <div className="lg:col-span-2">
-                <label className="block font-semibold text-slate-700 mb-1">
-                  {t("Uplink Speed (Auto-detected from NIC)")}
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={400000}
-                  value={nodeForm.port_speed_mbps}
-                  onChange={(e) => setNodeForm({ ...nodeForm, port_speed_mbps: e.target.value })}
-                  placeholder={t("Auto (optional Mbps)")}
-                  className="w-full h-9 rounded-md border border-slate-200 bg-white px-2.5 font-mono"
-                />
+                <label className="block font-semibold text-slate-700 mb-1">{t("Uplink Speed (Auto-detected from NIC)")}</label>
+                <input type="number" min={0} max={400000} value={nodeForm.port_speed_mbps} onChange={(e) => setNodeForm({ ...nodeForm, port_speed_mbps: e.target.value })} placeholder={t("Auto (optional Mbps)")} className="w-full h-9 rounded-md border border-slate-200 bg-white px-2.5 font-mono" />
               </div>
               <div className="lg:col-span-2">
                 <label className="block font-semibold text-slate-700 mb-1">{t("Location / PoP")}</label>
-                <input
-                  value={nodeForm.location}
-                  onChange={(e) => setNodeForm({ ...nodeForm, location: e.target.value })}
-                  placeholder="Frankfurt, DE"
-                  className="w-full h-9 rounded-md border border-slate-200 bg-white px-2.5"
-                />
+                <input value={nodeForm.location} onChange={(e) => setNodeForm({ ...nodeForm, location: e.target.value })} placeholder="Frankfurt, DE" className="w-full h-9 rounded-md border border-slate-200 bg-white px-2.5" />
               </div>
               <div className="lg:col-span-1">
-                <button
-                  type="submit"
-                  disabled={nodeBusy}
-                  className="w-full h-9 inline-flex items-center justify-center gap-1 rounded-md bg-slate-900 px-3 font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
-                >
+                <button type="submit" disabled={nodeBusy} className="w-full h-9 inline-flex items-center justify-center gap-1 rounded-md bg-slate-900 px-3 font-semibold text-white hover:bg-slate-800 disabled:opacity-60">
                   <Plus className="h-3.5 w-3.5" /> {t("Add")}
                 </button>
               </div>
             </div>
-            <p className="text-[11px] text-slate-500">
-              {t("Leave Uplink Speed blank — the OpenIX Speed Test agent automatically detects your server's network interface link speed (e.g. 1G / 10G) on every heartbeat.")}
-            </p>
           </form>
 
           {installCmd && (
@@ -1278,50 +1574,26 @@ export default function ProfilePage() {
                         <td className="px-3 py-2 font-mono text-sky-700">{n.asn ? `AS${n.asn}` : "—"}</td>
                         <td className="px-3 py-2 font-mono">{n.host}:{n.port}</td>
                         <td className="px-3 py-2">
-                          {n.uplink_auto && n.uplink_iface ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700">
-                              <Cpu className="h-2.5 w-2.5 shrink-0" />
-                              {spdLabel} ({n.uplink_iface} auto)
-                            </span>
-                          ) : n.uplink_auto ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700">
-                              <Cpu className="h-2.5 w-2.5 shrink-0" />
-                              {spdLabel} (auto)
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
-                              {spdLabel}
-                            </span>
-                          )}
+                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700">
+                            {n.uplink_auto && <Cpu className="h-2.5 w-2.5 shrink-0" />}
+                            {spdLabel}{n.uplink_iface ? ` (${n.uplink_iface})` : ""}
+                          </span>
                         </td>
                         <td className="px-3 py-2">
                           <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${n.status === "online" ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-slate-100 text-slate-600 border border-slate-200"}`}>
                             {n.status}
                           </span>
                         </td>
-                        <td className="px-3 py-2 text-right space-x-1.5 whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => toggleMyNode(n)}
-                            className={`rounded px-2 py-1 font-semibold ${n.enabled ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-slate-100 text-slate-600 border border-slate-200"}`}
-                          >
-                            {n.enabled ? t("Enabled") : t("Disabled")}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => rotateMyNodeToken(n)}
-                            className="rounded border border-slate-200 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-slate-50"
-                            title={t("Generate new 1-line bash install command")}
-                          >
-                            <RefreshCw className="h-3 w-3 inline mr-1" /> {t("Script")}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => deleteMyNode(n)}
-                            className="rounded border border-red-200 bg-red-50 p-1 text-red-700 hover:bg-red-100"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                        <td className="px-3 py-2 text-right">
+                          <div className="inline-flex items-center gap-2">
+                            <SwitchToggle checked={Boolean(n.enabled)} onChange={() => toggleMyNode(n)} label={`Toggle ${n.name}`} />
+                            <button type="button" onClick={() => rotateMyNodeToken(n)} className="rounded border border-slate-200 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-slate-50">
+                              <RefreshCw className="h-3 w-3 inline mr-1" /> {t("Script")}
+                            </button>
+                            <button type="button" onClick={() => deleteMyNode(n)} className="rounded border border-red-200 bg-red-50 p-1 text-red-700 hover:bg-red-100">
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1332,142 +1604,6 @@ export default function ProfilePage() {
           )}
         </section>
       )}
-
-      {/* Security & 2FA (Google Authenticator TOTP + Email 6-Digit 2FA) */}
-      <section id="security" className="scroll-mt-20 rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-emerald-600" />
-            <h2 className="text-sm font-bold text-slate-900">Security &amp; 2FA (Google Authenticator TOTP &amp; Email 6-Digit OTP)</h2>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${isTotpEnabled ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-slate-100 text-slate-600 border border-slate-200"}`}>
-              {isTotpEnabled ? "TOTP ACTIVE" : "TOTP OFF"}
-            </span>
-            <span className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${isEmail2faEnabled ? "bg-sky-50 text-sky-700 border border-sky-200" : "bg-slate-100 text-slate-600 border border-slate-200"}`}>
-              {isEmail2faEnabled ? "EMAIL 2FA ACTIVE" : "EMAIL 2FA OFF"}
-            </span>
-          </div>
-        </div>
-
-        <p className="text-slate-600">
-          Protect your exchange portal account using Google Authenticator TOTP, Email 6-Digit 2FA, or both simultaneously.
-        </p>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* Method 1: Google Authenticator TOTP */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                <KeyRound className="h-4 w-4 text-emerald-600" /> Google Authenticator (TOTP)
-              </div>
-              <span className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${isTotpEnabled ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-slate-100 text-slate-600 border border-slate-200"}`}>
-                {isTotpEnabled ? "ACTIVE" : "NOT ENROLLED"}
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-600">
-              RFC 6238 time-based 6-digit codes via Google Authenticator, 1Password, Authy, or Bitwarden.
-            </p>
-
-            {isTotpEnabled ? (
-              <div className="space-y-3">
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-900">
-                  Your account (<strong data-no-translate="1">{profile.email}</strong>) is protected with RFC 6238 Google Authenticator 2FA.
-                </div>
-                <button
-                  type="button"
-                  onClick={disable2FA}
-                  disabled={totpBusy}
-                  className="rounded-md border border-red-200 bg-red-50 px-3.5 py-2 font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
-                >
-                  {totpBusy ? "Processing..." : "Disable Google Authenticator"}
-                </button>
-              </div>
-            ) : !totpData ? (
-              <button
-                type="button"
-                onClick={start2FA}
-                disabled={totpBusy}
-                className="rounded-md bg-slate-900 px-4 py-2 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                {totpBusy ? "Generating QR..." : "Generate Google Authenticator QR Code"}
-              </button>
-            ) : (
-              <form onSubmit={confirm2FA} className="space-y-3 rounded-lg border border-sky-200 bg-sky-50/40 p-4">
-                <div className="flex flex-col sm:flex-row items-center gap-4">
-                  <img src={totpData.qr_svg} alt="Google Authenticator QR" className="h-36 w-36 rounded-lg border border-slate-200 bg-white p-2 shrink-0" />
-                  <div className="space-y-2 min-w-0">
-                    <div className="font-bold text-slate-900">1. Scan with Google Authenticator</div>
-                    <p className="text-slate-600">Or enter this manual Base32 secret key:</p>
-                    <code data-no-translate="1" className="block rounded bg-white border border-slate-200 px-2.5 py-1.5 font-mono text-[11px] select-all break-all">
-                      {totpData.secret}
-                    </code>
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    required
-                    maxLength={6}
-                    inputMode="numeric"
-                    value={totpCode}
-                    onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ""))}
-                    placeholder="Enter 6-digit code"
-                    className="flex-1 min-w-[160px] h-9 rounded-md border border-slate-200 px-3 font-mono text-center tracking-widest"
-                  />
-                  <button type="submit" disabled={totpBusy} className="rounded-md bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
-                    {totpBusy ? "Verifying..." : "Verify & Activate"}
-                  </button>
-                  <button type="button" onClick={() => { setTotpData(null); setTotpCode(""); }} className="rounded-md border border-slate-200 bg-white px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50">
-                    {t("btn.cancel")}
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-
-          {/* Method 2: Email 6-Digit 2FA Toggle Switcher */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 flex flex-col justify-between gap-3">
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                  <Mail className="h-4 w-4 text-sky-600" /> Email 6-Digit 2FA
-                </div>
-                <span className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${isEmail2faEnabled ? "bg-sky-50 text-sky-700 border border-sky-200" : "bg-slate-100 text-slate-600 border border-slate-200"}`}>
-                  {isEmail2faEnabled ? "ENABLED" : "DISABLED"}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-600 leading-relaxed">
-                Receive a one-time 6-digit security verification code at <strong className="font-mono text-slate-800" data-no-translate="1">{profile.email}</strong> whenever you sign in. Ideal if you prefer email verification or want a backup alongside Google Authenticator.
-              </p>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3">
-              <div>
-                <div className="font-semibold text-slate-900">Require Email 6-Digit Code on Login</div>
-                <div className="text-[11px] text-slate-500">
-                  {isEmail2faEnabled ? "Active — codes are sent to your account email." : "Off — toggle on to enable email OTP 2FA."}
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={isEmail2faEnabled}
-                disabled={email2faBusy}
-                onClick={() => toggleEmail2FA(!isEmail2faEnabled)}
-                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none disabled:opacity-50 ${
-                  isEmail2faEnabled ? "bg-sky-600" : "bg-slate-300"
-                }`}
-              >
-                <span
-                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-[#ffffff] shadow transition-transform ${
-                    isEmail2faEnabled ? "translate-x-5" : "translate-x-0"
-                  }`}
-                />
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
     </div>
   );
 }

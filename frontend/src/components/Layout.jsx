@@ -283,6 +283,9 @@ export default function Layout() {
                 <Link to="/profile" onClick={() => setProfileMenuOpen(false)} className="flex items-center gap-2 rounded-md px-3 py-2 text-slate-700 hover:bg-slate-50 font-medium">
                   <User className="h-3.5 w-3.5 text-sky-600" /> {t("profile.personal")}
                 </Link>
+                <Link to="/profile?tab=privacy" onClick={() => setProfileMenuOpen(false)} className="flex items-center gap-2 rounded-md px-3 py-2 text-slate-700 hover:bg-slate-50 font-medium">
+                  <Settings className="h-3.5 w-3.5 text-emerald-600" /> Visibility &amp; Privacy
+                </Link>
                 <Link to="/tickets" onClick={() => setProfileMenuOpen(false)} className="flex items-center gap-2 rounded-md px-3 py-2 text-slate-700 hover:bg-slate-50 font-medium">
                   <MessageSquare className="h-3.5 w-3.5 text-sky-600" /> {t("nav.tickets")}
                 </Link>
