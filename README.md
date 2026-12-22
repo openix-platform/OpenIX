@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/openix-platform/OpenIX/releases/latest"><img src="https://img.shields.io/badge/Version-5.2.0-047857?style=for-the-badge" alt="OpenIX v5.2.0 Release" /></a>
+  <a href="https://github.com/openix-platform/OpenIX/releases/latest"><img src="https://img.shields.io/badge/Version-5.4.0-047857?style=for-the-badge" alt="OpenIX v5.4.0 Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GNU%20GPL%20v3.0-0284c7?style=for-the-badge" alt="GNU GPL v3.0 License" /></a>
   <img src="https://img.shields.io/badge/Open%20Source-IXP%20Manager-0f172a?style=for-the-badge" alt="Open Source IXP Manager" />
   <img src="https://img.shields.io/badge/Euro--IX-IX--F%20v1.0-047857?style=for-the-badge" alt="Euro-IX IX-F v1.0" />
@@ -244,6 +244,30 @@ OpenIX **v5.2.0** introduces an optional (**default OFF**), multi-tenant **Comme
 - **4-Continent Regional & Global Eligibility Matrix:** Every gateway enforces strict merchant-country and currency gating — e.g., **Türkiye (`TR`)** operators use **iyzico** & **PayTR** (while Stripe/PayPal remain blocked for `TR` legal entities per official provider availability); **Europe** operators connect **Stripe, Adyen, Mollie & Worldpay**; **Americas** operators connect **PayPal, Square, Braintree, Mercado Pago, Authorize.Net & dLocal**; **Asia & MENA** operators connect **Razorpay, Alipay+, PayTabs, Xendit, Paytm & Midtrans**; and **Africa** operators connect **Paystack, Flutterwave, Payfast, Paymob, DPO Pay & Pesapal**.
 - **Manual Bank Wire & Extensible Adapter Interfaces:** Optional **Manual Bank Wire / IBAN / SEPA** direct settlement is available globally alongside interface-only extensible adapters (**Checkout.com** & **Direct Bank POS**), which remain hidden until officially verified.
 - **Zero-Trust Payment Architecture:** Encrypted secret vault at rest (PBKDF2-HMAC-SHA256 + Encrypt-then-MAC), zero PAN/CVV storage/logging, 9-step sandbox-vs-live setup wizard (`Tested` ≠ `Live Ready`), authoritative server webhook + status verification, idempotent duplicate/out-of-order guards, and concurrent dual-payment overpayment reconciliation.
+
+## What's New in v5.3.0 & v5.4.0 — Grouped Feature Highlights
+
+### 1. Cybersecurity, Brute-Force Defense & Interactive WAF (`v5.4.0`)
+- **Admin-Configurable Brute-Force Defense (`backend/bruteforce_engine.py`):** Modern auto-saving toggle switchers with **Auto Protection** or **Custom Rules** (`X` failed attempts in `Y` minutes → WAF CAPTCHA Trap, Temporary IP Block, or Alert Only).
+- **Interactive WAF CAPTCHA Wall (`WafChallengeOverlay`):** Confirmed brute-force attacker IPs are trapped behind an OpenIX-themed security verification wall (`HTTP 429 waf_challenge: true`) where bots remain stuck while real users solve a fresh SVG CAPTCHA to continue.
+- **Admin Security Center (`/admin/security-center`):** Executive security metrics and live paginated views (`PaginationBar`) tracking attack logs, **Existing vs Non-Existent Account** probing analysis, attacker IP controls (WAF / Block / Unblock), and GeoIP/ASN/ISP telemetry with country flags.
+- **Automated ISP Abuse Reporting:** Live RIPEstat ASN, ISP, country, and official `abuse-mailbox` discovery with an editable RFC-style Abuse template, single-page preview, and 1-click or automatic dispatch when confirmed brute-force limits are exceeded.
+- **Rich Tabulated User Security Emails:** Corporate HTML security alerts (with IP, country flag, ISP/ASN, browser, and UTC timestamp) for failed password attempts, **20+ brute-force attack warnings**, and password reset requests (*"Was this you?"*).
+- **Non-ASCII / Unicode CAPTCHA & `compare_digest` Hardening:** UTF-8 byte-level constant-time comparisons across CAPTCHA, TOTP, and AI/MCP tokens eliminating `HTTP 500` errors on non-ASCII keyboard input, plus ASCII input sanitization and auto-refresh on `CaptchaBox`.
+
+### 2. PeeringDB-Style Member Profiles & Privacy Controls (`v5.3.0`)
+- **Privacy-by-Default Contact & Social Switchers:** Granular toggles for NOC email, Peering email, Abuse email, Phone, Website, Looking Glass URL, Primary Email, and Social Media links (`LinkedIn`, `X/Twitter`, `GitHub`, `Telegram`, `Instagram`, `YouTube`, `Discord`) — all **hidden (`false`) by default** and strictly enforced server-side.
+- **Public Peering IX Connections Table:** PeeringDB-inspired IXP connections manager where the member's local exchange connection defaults to active/visible (`true`), with per-IX visibility toggles and custom external IXP entries.
+- **5-Tab Member Profile Studio (`ProfilePage.jsx`):** Cleanly organized tabs (*General & Corporate*, *Public Card & Contacts*, *Visibility & Privacy*, *Security & Legal*, *Speed Test Nodes*) with modern theme-matched **instant auto-saving toggle switchers**.
+
+### 3. Community Discover Feed, Posts, Media Viewer & 24h Stories (`v5.3.0`)
+- **Company Posts (`Duyuru` / `Bilgilendirme`) & Discover (`/discover`):** Authenticated Discover feed with Announcement & Information cards, `discover` (Discover + Profile + `sitemap.xml`) vs `profile_only` (Profile only) visibility rules, Image/GIF/MP4/WEBM uploads with magic-byte checks & HTTP Range streaming, SEO single-post URLs (`/post/:slug`) in `sitemap.xml` & `robots.txt`, and post deletion.
+- **Custom Theme-Matched Media Viewer (`MediaViewerModal`):** Lightbox and custom video/GIF player with play/pause, timeline scrubber, mute, loop, fullscreen, and keyboard shortcuts.
+- **Member Friendships & Instagram-Style 24h Stories:** Mutual friend requests (send/accept/reject/remove), top Story rings with unseen gradient halos, full-screen segmented progress-bar `StoryViewerModal` (Image/GIF/Video/text), 24-hour expiration, view counters, and delete support.
+
+### 4. Platform i18n & CIS Zero-CVE Runtime (`v5.3.0 – v5.4.0`)
+- **30/30 European Language Parity (`3,608` phrases + `130` keys per locale):** Complete translations covering all v5.3.0 & v5.4.0 Community, Profile, Brute-Force, WAF, and Security Center features with zero mojibake.
+- **CIS-Hardened Non-Root Container (`UID/GID 10001`):** `node:22-alpine` frontend build, `pip`/`setuptools`/`ensurepip` stripped from final runtime image, and 6/6 green Enterprise Security CI checks (Trivy 0 CVE, Semgrep OWASP 0 findings, Gitleaks 0 secrets, Syft CycloneDX SBOM).
 
 ## What's New in v5.2.0 — Multi-Tenant Commerce, 24 Virtual POS Gateways (4 Continents), Auto IX Delivery, +7/+30 Dunning, MCP v2 & Authentic Router/OS Logos
 
