@@ -816,7 +816,7 @@ def build_agentic_seo_router() -> APIRouter:
             "protocol": "a2a+mcp",
             "name": f"{ixp_name} Agentic IXP Gateway",
             "short_name": ixp_short,
-            "version": "5.3.0",
+            "version": "5.4.0",
             "url": origin,
             "description": f"Carrier-neutral Internet Exchange Point ({stats['members_count']} active ASNs, {stats['total_capacity_gbps']} Gbps capacity). Provides live BGP Looking Glass, RPKI ROA validation, Speed Test & Route Tracing, Euro-IX IX-F v1.0 JSON member directory, and authenticated MCP JSON-RPC 2.0 administration.",
             "provider": {

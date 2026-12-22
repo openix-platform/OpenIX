@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { apiGet } from "../lib/api";
 
-export default function CaptchaBox({ value, onChange, onToken }) {
+export default function CaptchaBox({ value, onChange, onToken, refreshKey = 0 }) {
   const [cap, setCap] = useState(null);
   const [loading, setLoading] = useState(false);
 
@@ -21,7 +21,7 @@ export default function CaptchaBox({ value, onChange, onToken }) {
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [refreshKey]);
 
   return (
     <div className="space-y-1.5 w-full min-w-0">
@@ -50,7 +50,7 @@ export default function CaptchaBox({ value, onChange, onToken }) {
           autoComplete="off"
           maxLength={6}
           value={value}
-          onChange={(e) => onChange(e.target.value.toUpperCase())}
+          onChange={(e) => onChange(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
           placeholder="Code"
           className="w-full sm:flex-1 min-w-0 h-11 rounded-md border border-slate-200 px-3 font-mono text-sm font-bold tracking-widest uppercase"
         />

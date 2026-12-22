@@ -122,4 +122,7 @@ def verify_captcha(token: str, answer: str) -> bool:
     expected, exp = entry
     if exp < now:
         return False
-    return secrets.compare_digest(expected, answer.strip().upper())
+    return secrets.compare_digest(
+        str(expected).encode("utf-8"),
+        str(answer).strip().upper().encode("utf-8"),
+    )

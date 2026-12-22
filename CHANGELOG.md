@@ -5,6 +5,17 @@ All notable changes to **OpenIX** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.4.0] - 2026-12-22
+
+### Added
+- **Enterprise Brute-Force Defense & Interactive WAF CAPTCHA Wall (`backend/bruteforce_engine.py`):** Admin-toggleable protection with Auto/Custom threshold rules (`X` failed attempts in `Y` minutes → WAF CAPTCHA trap, temporary IP block, or alert), trapping confirmed brute-force IPs behind a dedicated `WafChallengeOverlay` CAPTCHA checkpoint.
+- **Admin Security Center (`/admin/security-center`):** Executive metrics and live paginated views for attack logs, **Existing vs Non-Existent Account** probing analysis, attacker IP management (WAF/Block/Unblock), editable professional ISP Abuse Report template, and modern auto-saving toggle switchers.
+- **Automated ISP Abuse Reporting & GeoIP/ASN Enrichment:** Automatic RIPEstat ASN, ISP, country flag, and official `abuse-mailbox` discovery with single-page report preview and 1-click or automatic dispatch when confirmed brute-force limits are exceeded.
+- **Rich Tabulated User Security Email Alerts:** Corporate HTML security alerts with country flag, IP, ISP/ASN, browser, and UTC timestamp on failed sign-ins, **20+ failed login brute-force warnings**, and password reset requests ("Was this you?").
+
+### Fixed
+- **Non-ASCII / Turkish Character CAPTCHA & `compare_digest` Hardening:** Converted `secrets.compare_digest` calls in `security_guard.py`, `security_ext.py`, and `ai_orchestrator.py` to UTF-8 byte comparisons (eliminating `HTTP 500 TypeError` when non-ASCII letters such as `Ğ`, `Ş`, `İ` are typed) and hardened `CaptchaBox.jsx` with ASCII sanitization and `refreshKey` auto-refresh.
+
 ## [5.3.0] - 2026-12-22
 
 ### Added

@@ -684,7 +684,7 @@ def build_ai_orchestrator_router(require_admin) -> APIRouter:
             expected = s.get("ai_mcp_token") or ""
             auth_hdr = request.headers.get("authorization", "")
             provided = x_mcp_token.strip() or (auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else "")
-            if not expected or not provided or not secrets.compare_digest(provided, expected):
+            if not expected or not provided or not secrets.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
                 raise HTTPException(401, "Invalid MCP token.")
         finally:
             conn.close()

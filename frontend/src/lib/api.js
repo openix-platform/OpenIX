@@ -38,6 +38,9 @@ export async function apiGet(path) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    if (res.status === 429 && err?.waf_challenge && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("openix:waf-challenge", { detail: err }));
+    }
     throw new Error(_extractError(err, res.status));
   }
   return res.json();
@@ -51,6 +54,9 @@ export async function apiSend(path, method, body) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    if (res.status === 429 && err?.waf_challenge && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("openix:waf-challenge", { detail: err }));
+    }
     throw new Error(_extractError(err, res.status));
   }
   return res.json();
