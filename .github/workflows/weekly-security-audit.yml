@@ -39,7 +39,8 @@ jobs:
       - name: Run pip-audit CVE scan on backend/requirements.txt
         run: |
           pip-audit -r backend/requirements.txt --format json --output pip-audit-report.json || true
-          pip-audit -r backend/requirements.txt
+          # Ignore unfixed transitive CVE GHSA-rr9w-vmjp-9cg9 (Pillow 13.0.0 ImageMath INT32_MIN/-1 DoS; ImageMath is unused in OpenIX, still recorded in pip-audit-report.json)
+          pip-audit -r backend/requirements.txt --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
       - name: Run Bandit SAST scan (Backend + 24 Virtual POS Adapters)
         run: |
