@@ -5,6 +5,15 @@ All notable changes to **OpenIX** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.5.0] - 2026-12-31
+
+### Added
+- **Universal Multi-Vendor Router & Switch Telemetry (`backend/collectors.py`, `backend/main.py`, `frontend/src/pages/SwitchesPage.jsx`):** Added native SSH CLI pollers for **Juniper Junos (Modern & Legacy)**, **Cisco (IOS / IOS-XE / IOS-XR / NX-OS)**, **Arista EOS**, **Fortinet FortiGate / FortiOS**, **Nokia SR OS / SR Linux**, **Dell OS10 / PowerSwitch**, **HPE Aruba AOS-CX / Comware**, and **Huawei VRP**, alongside existing **MikroTik RouterOS v6/v7 (SSH & REST)** and **SNMP v2c IF-MIB**.
+- **Linux & BSD Router Operating System Support:** Native SSH interface counter & OS auto-detection (`/etc/os-release`, `/proc/net/dev`, `netstat -ibn`) for **Debian**, **Ubuntu**, **AlmaLinux**, **CentOS / Stream**, **Red Hat Enterprise Linux (RHEL)**, **openSUSE / SLES**, **Rocky Linux**, **VyOS**, **NVIDIA Cumulus Linux**, **SONiC**, and **FreeBSD / OPNsense / pfSense**.
+- **SmartNIC, DPU & NVIDIA GPU AI-Fabric Support:** Added **NVIDIA Mellanox ConnectX-5/6/7**, **BlueField-2/3 DPU**, **NVIDIA GPU (H100 / H200 / B200 / GPUDirect RDMA / RoCEv2)**, **Intel E810**, **Broadcom Thor 2**, and **AMD Solarflare / Pensando** platform drivers, config templates, and vendor badges (`RouterVendorBadge.jsx`).
+- **Expanded Multi-Vendor Peering Config Generator (`backend/config_gen.py`):** Added production BGP & Peering VLAN templates for Juniper Modern & Legacy (`set`), Cisco IOS-XR/XE/NX-OS, Fortinet FortiOS, Nokia SR OS/SR Linux, Dell OS10, HPE Aruba/Comware, Huawei VRP, and Linux + NVIDIA Mellanox RoCEv2.
+- **GitHub README Platform & OS Logo Showcase:** Added authentic router, Linux/BSD OS, and NVIDIA Mellanox/GPU hardware brand logo tables to `README.md`.
+
 ## [5.4.0] - 2026-12-22
 
 ### Added

@@ -9,10 +9,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/openix-platform/OpenIX/releases/latest"><img src="https://img.shields.io/badge/Version-5.4.0-047857?style=for-the-badge" alt="OpenIX v5.4.0 Release" /></a>
+  <a href="https://github.com/openix-platform/OpenIX/releases/latest"><img src="https://img.shields.io/badge/Version-5.5.0-047857?style=for-the-badge" alt="OpenIX v5.5.0 Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GNU%20GPL%20v3.0-0284c7?style=for-the-badge" alt="GNU GPL v3.0 License" /></a>
   <img src="https://img.shields.io/badge/Open%20Source-IXP%20Manager-0f172a?style=for-the-badge" alt="Open Source IXP Manager" />
   <img src="https://img.shields.io/badge/Euro--IX-IX--F%20v1.0-047857?style=for-the-badge" alt="Euro-IX IX-F v1.0" />
+  <img src="https://img.shields.io/badge/Routers%20%26%20OS-25%2B%20Platforms-0ea5e9?style=for-the-badge" alt="25+ Router, Linux OS & GPU Fabric Platforms" />
   <img src="https://img.shields.io/badge/Virtual%20POS-24%20Gateways%20%C2%B7%204%20Continents-635bff?style=for-the-badge" alt="24 Virtual POS Gateways across 4 Continents" />
   <img src="https://img.shields.io/badge/Languages-30%20European-10b981?style=for-the-badge" alt="30 European Languages" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-4f46e5?style=for-the-badge" alt="MCP JSON-RPC 2.0" />
@@ -21,12 +22,12 @@
 </p>
 
 <p align="center">
+  <a href="#supported-routers-linux-os--nvidia-mellanox--gpu-platforms-v55">Routers, OS &amp; GPU (25+)</a> •
   <a href="#cybersecurity--zero-cve-certification-showcase">Security &amp; Trust (9 Scanners)</a> •
   <a href="#quick-start-1-command-docker--podman-deployment">Quick Start</a> •
   <a href="#supported-virtual-pos--payment-providers-v52">Virtual POS (24)</a> •
   <a href="#openix-vs-legacy-ixp-manager--feature-comparison">IXP Manager Comparison</a> •
   <a href="#visual-walkthrough-light--dark-mode">Screenshots (65)</a> •
-  <a href="#migrating-from-legacy-ixp-manager">Migrate from IXP Manager</a> •
   <a href="docs/SECURITY_AUDIT_REPORT.md">Cybersecurity Report</a> •
   <a href="docs/INSTALLATION.md">Documentation</a>
 </p>
@@ -44,6 +45,125 @@
   <a href="https://github.com/openix-platform/OpenIX/actions/workflows/weekly-security-audit.yml"><img src="https://img.shields.io/badge/Bandit%20SAST-Python%20Hardened-0f766e?style=for-the-badge&logo=python&logoColor=white" alt="Bandit SAST" /></a>
   <a href="docs/SECURITY_AUDIT_REPORT.md"><img src="https://img.shields.io/badge/CycloneDX%20SBOM-EU%20CRA%20Ready-4f46e5?style=for-the-badge&logo=owasp&logoColor=white" alt="CycloneDX SBOM EU CRA" /></a>
 </p>
+
+---
+
+## Supported Routers, Linux OS & NVIDIA Mellanox / GPU Platforms (v5.5)
+
+OpenIX **v5.5.0** is **100% vendor-neutral** — not limited to MikroTik! It ships with native **SSH CLI, REST API, BIRD 2, FRRouting (FRR), and SNMP v2c IF-MIB** telemetry polling and automated BGP/VLAN configuration generation across **every major carrier router, enterprise switch, Linux/BSD router OS, SmartNIC, DPU, and NVIDIA GPU AI-Fabric**:
+
+### Carrier Routers & Enterprise Switches
+
+<table align="center">
+  <tr>
+    <td align="center" width="20%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/mikrotik.png" alt="MikroTik" height="38" /><br/>
+      <sub><strong>MikroTik</strong><br/>RouterOS v6 &amp; v7 (SSH / REST)</sub>
+    </td>
+    <td align="center" width="20%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/juniper.png" alt="Juniper Networks" height="38" /><br/>
+      <sub><strong>Juniper Networks</strong><br/>Junos Modern &amp; Legacy</sub>
+    </td>
+    <td align="center" width="20%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/cisco.png" alt="Cisco" height="38" /><br/>
+      <sub><strong>Cisco Systems</strong><br/>IOS / IOS-XE / IOS-XR / NX-OS</sub>
+    </td>
+    <td align="center" width="20%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/arista.png" alt="Arista Networks" height="38" /><br/>
+      <sub><strong>Arista Networks</strong><br/>EOS / CloudVision</sub>
+    </td>
+    <td align="center" width="20%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/fortinet.png" alt="Fortinet" height="38" /><br/>
+      <sub><strong>Fortinet</strong><br/>FortiGate / FortiOS</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="20%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/nokia.png" alt="Nokia" height="38" /><br/>
+      <sub><strong>Nokia</strong><br/>SR OS &amp; SR Linux</sub>
+    </td>
+    <td align="center" width="20%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/dell.png" alt="Dell Technologies" height="38" /><br/>
+      <sub><strong>Dell Technologies</strong><br/>OS10 / PowerSwitch / Force10</sub>
+    </td>
+    <td align="center" width="20%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/hpe.png" alt="HPE Aruba" height="38" /><br/>
+      <sub><strong>HPE / Aruba</strong><br/>AOS-CX / Comware / FlexFabric</sub>
+    </td>
+    <td align="center" width="20%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/huawei.png" alt="Huawei" height="38" /><br/>
+      <sub><strong>Huawei</strong><br/>VRP / NetEngine</sub>
+    </td>
+    <td align="center" width="20%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/extreme.png" alt="Extreme & Brocade" height="38" /><br/>
+      <sub><strong>Extreme / Brocade</strong><br/>SLX-OS / NetIron / EXOS</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="20%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/ubnt.png" alt="Ubiquiti" height="38" /><br/>
+      <sub><strong>Ubiquiti</strong><br/>EdgeOS / UniFi</sub>
+    </td>
+    <td align="center" width="20%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/edgecore.png" alt="Edgecore" height="38" /><br/>
+      <sub><strong>Edgecore</strong><br/>Open Networking / SONiC</sub>
+    </td>
+    <td align="center" width="20%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/fs.png" alt="FS.com" height="38" /><br/>
+      <sub><strong>FS.com</strong><br/>PICOS / N-Series</sub>
+    </td>
+    <td align="center" width="20%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/alcatel.png" alt="Alcatel-Lucent" height="38" /><br/>
+      <sub><strong>Alcatel-Lucent</strong><br/>OmniSwitch / Carrier</sub>
+    </td>
+    <td align="center" width="20%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/proxmox.png" alt="Proxmox VE" height="38" /><br/>
+      <sub><strong>Proxmox VE / VMware</strong><br/>Virtual IX &amp; NFV Routers</sub>
+    </td>
+  </tr>
+</table>
+
+### Supported Linux & BSD Router Operating Systems
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Debian-A81D33?style=for-the-badge&logo=debian&logoColor=white" alt="Debian Linux" />
+  <img src="https://img.shields.io/badge/Ubuntu-E95420?style=for-the-badge&logo=ubuntu&logoColor=white" alt="Ubuntu Server" />
+  <img src="https://img.shields.io/badge/AlmaLinux-0F4266?style=for-the-badge&logo=almalinux&logoColor=white" alt="AlmaLinux" />
+  <img src="https://img.shields.io/badge/CentOS-262577?style=for-the-badge&logo=centos&logoColor=white" alt="CentOS / CentOS Stream" />
+  <img src="https://img.shields.io/badge/Red%20Hat%20(RHEL)-EE0000?style=for-the-badge&logo=redhat&logoColor=white" alt="Red Hat Enterprise Linux (RHEL)" />
+  <img src="https://img.shields.io/badge/openSUSE-73BA25?style=for-the-badge&logo=opensuse&logoColor=white" alt="openSUSE / SLES" />
+  <br />
+  <img src="https://img.shields.io/badge/Rocky%20Linux-10B981?style=for-the-badge&logo=rockylinux&logoColor=white" alt="Rocky Linux" />
+  <img src="https://img.shields.io/badge/VyOS-FFBF00?style=for-the-badge&logo=linux&logoColor=black" alt="VyOS" />
+  <img src="https://img.shields.io/badge/FreeBSD-AB2B28?style=for-the-badge&logo=freebsd&logoColor=white" alt="FreeBSD" />
+  <img src="https://img.shields.io/badge/OPNsense-D94F00?style=for-the-badge&logo=opnsense&logoColor=white" alt="OPNsense" />
+  <img src="https://img.shields.io/badge/pfSense-212121?style=for-the-badge&logo=pfsense&logoColor=white" alt="pfSense" />
+  <img src="https://img.shields.io/badge/SONiC%20%2F%20Cumulus%20Linux-0284C7?style=for-the-badge&logo=linuxfoundation&logoColor=white" alt="SONiC & Cumulus Linux" />
+</p>
+
+### High-Speed SmartNIC, DPU & NVIDIA GPU AI-Fabric Hardware
+
+<table align="center">
+  <tr>
+    <td align="center" width="25%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/nvidia.png" alt="NVIDIA Mellanox" height="38" /><br/>
+      <sub><strong>NVIDIA Mellanox</strong><br/>ConnectX-5 / 6 / 7 · BlueField-2/3 DPU · Spectrum</sub>
+    </td>
+    <td align="center" width="25%" style="padding:12px;">
+      <img src="https://img.shields.io/badge/NVIDIA%20GPU-H100%20%C2%B7%20H200%20%C2%B7%20B200-76B900?style=for-the-badge&logo=nvidia&logoColor=white" alt="NVIDIA GPU AI-Fabric" /><br/>
+      <sub><strong>NVIDIA GPU AI-Fabric</strong><br/>GPUDirect RDMA · RoCEv2 · DOCA</sub>
+    </td>
+    <td align="center" width="25%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/intel.png" alt="Intel NIC" height="38" /><br/>
+      <sub><strong>Intel Ethernet</strong><br/>E810 / X710 / XXV710 · DPDK</sub>
+    </td>
+    <td align="center" width="25%" style="padding:12px;">
+      <img src="frontend/public/brand/vendors/broadcom.png" alt="Broadcom & Solarflare" height="38" />
+      <img src="frontend/public/brand/vendors/solarflare.png" alt="AMD Solarflare" height="38" /><br/>
+      <sub><strong>Broadcom &amp; AMD Solarflare</strong><br/>Thor 2 / NetXtreme · XtremeScale / Pensando</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 

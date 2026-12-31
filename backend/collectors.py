@@ -5,7 +5,11 @@
 - Live RIPEstat Data API (BGP Looking Glass, RPKI ROA validation, Announced Prefixes, AS Overview)
 - Live PeeringDB API (IXP search, IXP member import, ASN lookup)
 - Live Birdseye (BIRD 2) Looking Glass JSON API
-- Live MikroTik RouterOS v7 REST API & SSH interface byte counter poller
+- Live Multi-Vendor SSH & REST Telemetry Pollers:
+  * Linux / BSD OS Routers (Debian, Ubuntu, AlmaLinux, CentOS, RHEL, openSUSE, Rocky, VyOS, SONiC, Cumulus, FreeBSD)
+  * Hardware Routers & Carrier Switches (MikroTik v6/v7 SSH & REST, Juniper Junos Legacy/Modern, Cisco IOS/XE/XR/NX-OS,
+    Arista EOS, Fortinet FortiOS, Nokia SR OS/SR Linux, Dell OS10, HPE Aruba/Comware, Huawei VRP)
+  * SmartNIC, DPU & GPU AI-Fabric (NVIDIA Mellanox ConnectX-5/6/7, BlueField-2/3 DPU, GPUDirect RDMA)
 - Live SNMP v2c UDP interface poller (pure Python BER/ASN.1 — zero C compiler dependencies)
 """
 import asyncio
@@ -481,6 +485,318 @@ def poll_mikrotik_rest(host: str, port: int, username: str, password: str) -> di
             "out_bps": out_bps,
         })
     return {"ok": True, "identity": host, "interfaces": interfaces}
+
+
+# ---------------------------------------------------------------------------
+# Universal Multi-Vendor SSH Telemetry Pollers (Linux OS, Hardware Routers, NIC/DPU/GPU)
+# ---------------------------------------------------------------------------
+SUPPORTED_POLL_DRIVERS: list[dict[str, str]] = [
+    # Linux / BSD Software Routers & Whitebox OS
+    {"id": "linux_ssh", "category": "os", "label": "Linux Router (Generic / BIRD / FRR SSH)"},
+    {"id": "debian_ssh", "category": "os", "label": "Debian Linux (SSH)"},
+    {"id": "ubuntu_ssh", "category": "os", "label": "Ubuntu Server (SSH)"},
+    {"id": "almalinux_ssh", "category": "os", "label": "AlmaLinux (SSH)"},
+    {"id": "centos_ssh", "category": "os", "label": "CentOS / CentOS Stream (SSH)"},
+    {"id": "rhel_ssh", "category": "os", "label": "Red Hat Enterprise Linux / RHEL (SSH)"},
+    {"id": "opensuse_ssh", "category": "os", "label": "openSUSE / SLES (SSH)"},
+    {"id": "rocky_ssh", "category": "os", "label": "Rocky Linux (SSH)"},
+    {"id": "vyos_ssh", "category": "os", "label": "VyOS Router (SSH)"},
+    {"id": "cumulus_ssh", "category": "os", "label": "NVIDIA Cumulus Linux (SSH)"},
+    {"id": "sonic_ssh", "category": "os", "label": "SONiC / Enterprise SONiC (SSH)"},
+    {"id": "freebsd_ssh", "category": "os", "label": "FreeBSD / OPNsense / pfSense (SSH)"},
+    # Hardware Routers & Switches
+    {"id": "mikrotik_ssh", "category": "router", "label": "MikroTik RouterOS v6/v7 (SSH)"},
+    {"id": "mikrotik_rest", "category": "router", "label": "MikroTik RouterOS v7 (REST API)"},
+    {"id": "juniper_ssh", "category": "router", "label": "Juniper Networks Junos Modern (SSH)"},
+    {"id": "juniper_legacy_ssh", "category": "router", "label": "Juniper Networks Junos Legacy (SSH)"},
+    {"id": "cisco_ssh", "category": "router", "label": "Cisco IOS / IOS-XE / IOS-XR / NX-OS (SSH)"},
+    {"id": "arista_ssh", "category": "router", "label": "Arista Networks EOS (SSH)"},
+    {"id": "fortinet_ssh", "category": "router", "label": "Fortinet FortiGate / FortiOS (SSH)"},
+    {"id": "nokia_ssh", "category": "router", "label": "Nokia SR OS / SR Linux (SSH)"},
+    {"id": "dell_ssh", "category": "router", "label": "Dell OS10 / PowerSwitch / Force10 (SSH)"},
+    {"id": "hpe_ssh", "category": "router", "label": "HPE Aruba AOS-CX / Comware / FlexFabric (SSH)"},
+    {"id": "huawei_ssh", "category": "router", "label": "Huawei VRP (SSH)"},
+    # SmartNIC, DPU & GPU Fabric
+    {"id": "mellanox_ssh", "category": "hardware", "label": "NVIDIA Mellanox ConnectX / BlueField DPU / GPU Fabric (SSH)"},
+    # Universal SNMP
+    {"id": "snmp_v2c", "category": "snmp", "label": "SNMP v2c IF-MIB (Universal UDP 161)"},
+]
+
+_LINUX_FAMILY_DRIVERS = {
+    "linux_ssh", "debian_ssh", "ubuntu_ssh", "almalinux_ssh", "centos_ssh",
+    "rhel_ssh", "opensuse_ssh", "rocky_ssh", "vyos_ssh", "cumulus_ssh",
+    "sonic_ssh", "freebsd_ssh", "mellanox_ssh",
+}
+
+
+def _open_ssh(host: str, port: int, username: str, password: str) -> paramiko.SSHClient:
+    ssh = paramiko.SSHClient()
+    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    ssh.connect(
+        hostname=host,
+        port=int(port or 22),
+        username=username,
+        password=password,
+        timeout=10.0,
+        auth_timeout=10.0,
+        banner_timeout=10.0,
+        look_for_keys=False,
+        allow_agent=False,
+    )
+    return ssh
+
+
+def _ssh_exec(ssh: paramiko.SSHClient, cmd: str, timeout: float = 10.0) -> str:
+    _, out, _ = ssh.exec_command(cmd, timeout=timeout)
+    return out.read().decode("utf-8", "replace")
+
+
+def _parse_proc_net_dev(raw: str, oper_map: dict[str, str]) -> list[dict[str, Any]]:
+    out = []
+    for line in raw.splitlines():
+        if ":" not in line:
+            continue
+        name, rest = line.split(":", 1)
+        name = name.strip()
+        if not name or name == "lo":
+            continue
+        cols = rest.split()
+        if len(cols) < 10:
+            continue
+        try:
+            in_oct = int(cols[0])
+            out_oct = int(cols[8])
+        except ValueError:
+            continue
+        st = oper_map.get(name, "up" if (in_oct > 0 or out_oct > 0) else "down")
+        out.append({"name": name, "oper_status": st, "in_octets": in_oct, "out_octets": out_oct})
+    return out
+
+
+def _compute_bps_delta(s1: list[dict[str, Any]], s2: list[dict[str, Any]], dt: float) -> list[dict[str, Any]]:
+    prev = {x["name"]: x for x in s1}
+    for iface in s2:
+        p = prev.get(iface["name"])
+        if p:
+            iface["in_bps"] = round((max(0, iface["in_octets"] - p["in_octets"]) * 8.0) / dt, 2)
+            iface["out_bps"] = round((max(0, iface["out_octets"] - p["out_octets"]) * 8.0) / dt, 2)
+        else:
+            iface["in_bps"] = 0.0
+            iface["out_bps"] = 0.0
+    return s2
+
+
+def poll_linux_ssh(host: str, port: int, username: str, password: str, driver: str = "linux_ssh") -> dict[str, Any]:
+    """Polls Debian, Ubuntu, AlmaLinux, CentOS, RHEL, openSUSE, Rocky, VyOS, SONiC, Cumulus, FreeBSD & Mellanox/NVIDIA hosts."""
+    ssh = _open_ssh(host, port, username, password)
+    try:
+        id_raw = _ssh_exec(
+            ssh,
+            "hostname 2>/dev/null; grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '\"'",
+            timeout=6.0,
+        ).strip().splitlines()
+        hostname = (id_raw[0].strip() if id_raw else host) or host
+        os_pretty = id_raw[1].strip() if len(id_raw) > 1 else ""
+        identity = f"{hostname} ({os_pretty})" if os_pretty else hostname
+
+        if driver == "freebsd_ssh":
+            def _bsd_snap():
+                raw = _ssh_exec(ssh, "netstat -ibn 2>/dev/null", timeout=8.0)
+                seen: dict[str, dict[str, Any]] = {}
+                for ln in raw.splitlines()[1:]:
+                    cols = ln.split()
+                    if len(cols) >= 11 and "<Link#" in ln:
+                        nm = cols[0].rstrip("*")
+                        if nm.startswith("lo"):
+                            continue
+                        try:
+                            in_b = int(cols[7])
+                            out_b = int(cols[10])
+                        except ValueError:
+                            continue
+                        seen[nm] = {"name": nm, "oper_status": "up" if not cols[0].endswith("*") else "down", "in_octets": in_b, "out_octets": out_b}
+                return list(seen.values())
+            s1 = _bsd_snap()
+            t1 = time.monotonic()
+            time.sleep(1.5)
+            s2 = _bsd_snap()
+            return {"ok": True, "identity": identity[:180], "interfaces": _compute_bps_delta(s1, s2, max(0.5, time.monotonic() - t1))}
+
+        def _linux_snap():
+            oper_raw = _ssh_exec(
+                ssh,
+                "for f in /sys/class/net/*/operstate; do n=$(basename $(dirname $f)); echo \"$n $(cat $f 2>/dev/null)\"; done",
+                timeout=6.0,
+            )
+            oper_map = {}
+            for ln in oper_raw.splitlines():
+                parts = ln.split()
+                if len(parts) >= 2:
+                    oper_map[parts[0]] = "up" if parts[1].lower() in ("up", "unknown") else "down"
+            raw = _ssh_exec(ssh, "cat /proc/net/dev 2>/dev/null", timeout=6.0)
+            return _parse_proc_net_dev(raw, oper_map)
+
+        s1 = _linux_snap()
+        t1 = time.monotonic()
+        time.sleep(1.5)
+        s2 = _linux_snap()
+        return {"ok": True, "identity": identity[:180], "interfaces": _compute_bps_delta(s1, s2, max(0.5, time.monotonic() - t1))}
+    finally:
+        ssh.close()
+
+
+def _parse_juniper_ifaces(raw: str) -> list[dict[str, Any]]:
+    out = []
+    cur: dict[str, Any] = {}
+    for line in raw.splitlines():
+        m_if = re.match(r"^\s*Physical interface:\s*([^,\s]+),\s*([^,]+),\s*Physical link is\s*(\w+)", line, re.I)
+        if m_if:
+            if cur.get("name"):
+                out.append(cur)
+            cur = {
+                "name": m_if.group(1).strip(),
+                "oper_status": "up" if m_if.group(3).strip().lower() == "up" else "down",
+                "in_octets": 0,
+                "out_octets": 0,
+            }
+            continue
+        if cur:
+            m_in = re.search(r"Input\s+bytes\s*:\s*(\d+)", line, re.I)
+            if m_in:
+                cur["in_octets"] = int(m_in.group(1))
+            m_out = re.search(r"Output\s+bytes\s*:\s*(\d+)", line, re.I)
+            if m_out:
+                cur["out_octets"] = int(m_out.group(1))
+    if cur.get("name"):
+        out.append(cur)
+    return out
+
+
+def _parse_cisco_arista_dell_hpe_huawei(raw: str) -> list[dict[str, Any]]:
+    """Generic CLI interface byte-counter parser for Cisco IOS/XE/XR/NX-OS, Arista EOS, Dell OS10, HPE Comware/AOS-CX & Huawei VRP."""
+    out = []
+    cur: dict[str, Any] = {}
+    for line in raw.splitlines():
+        m_hdr = re.match(
+            r"^([A-Za-z][A-Za-z0-9\-/\.:]+)\s+(?:is|current state\s*:)\s*(?:administratively\s+)?(up|down|UP|DOWN)",
+            line.strip(),
+        )
+        if m_hdr:
+            if cur.get("name"):
+                out.append(cur)
+            nm = m_hdr.group(1).strip()
+            if nm.lower().startswith(("lo", "null", "mgmt0")):
+                cur = {}
+                continue
+            is_up = "up" in line.lower() and "down" not in line.lower().split(",")[0]
+            cur = {"name": nm, "oper_status": "up" if is_up else "down", "in_octets": 0, "out_octets": 0}
+            continue
+        if cur:
+            m_in = re.search(r"(?:packets\s+input,\s*|Input:.*?)(\d+)\s+bytes", line, re.I)
+            if m_in:
+                cur["in_octets"] = int(m_in.group(1))
+            m_out = re.search(r"(?:packets\s+output,\s*|Output:.*?)(\d+)\s+bytes", line, re.I)
+            if m_out:
+                cur["out_octets"] = int(m_out.group(1))
+    if cur.get("name"):
+        out.append(cur)
+    return out
+
+
+def _parse_fortinet_ifaces(raw: str) -> list[dict[str, Any]]:
+    out = []
+    cur: dict[str, Any] = {}
+    for line in raw.splitlines():
+        m_nm = re.match(r"^\s*==\[([^\]]+)\]", line) or re.match(r"^([A-Za-z0-9._-]+)\s+Link encap:", line)
+        if m_nm:
+            if cur.get("name"):
+                out.append(cur)
+            cur = {"name": m_nm.group(1).strip(), "oper_status": "up", "in_octets": 0, "out_octets": 0}
+            continue
+        if cur:
+            if "status: down" in line.lower():
+                cur["oper_status"] = "down"
+            m_rx = re.search(r"RX bytes:(\d+)", line, re.I)
+            m_tx = re.search(r"TX bytes:(\d+)", line, re.I)
+            if m_rx:
+                cur["in_octets"] = int(m_rx.group(1))
+            if m_tx:
+                cur["out_octets"] = int(m_tx.group(1))
+    if cur.get("name"):
+        out.append(cur)
+    return out
+
+
+def _parse_nokia_sros_ifaces(raw: str) -> list[dict[str, Any]]:
+    out = []
+    for line in raw.splitlines():
+        m = re.match(r"^\s*(\d+/\d+/\d+|1/1/c\d+/\d+|ethernet-\d+/\d+)\s+(Up|Down)\s+\w+\s+(Up|Down)", line, re.I)
+        if m:
+            out.append({
+                "name": m.group(1),
+                "oper_status": "up" if m.group(3).lower() == "up" else "down",
+                "in_octets": 0,
+                "out_octets": 0,
+            })
+    return out
+
+
+def poll_network_os_ssh(driver: str, host: str, port: int, username: str, password: str) -> dict[str, Any]:
+    """Unified multi-vendor SSH CLI poller for Juniper (Legacy/Modern), Cisco, Arista, Fortinet, Nokia, Dell, HPE & Huawei."""
+    if driver in _LINUX_FAMILY_DRIVERS:
+        return poll_linux_ssh(host, port, username, password, driver=driver)
+
+    ssh = _open_ssh(host, port, username, password)
+    try:
+        if driver in ("juniper_ssh", "juniper_legacy_ssh"):
+            cmd = "show interfaces statistics | no-more" if driver == "juniper_ssh" else "show interfaces extensive | match \"Physical interface|Input bytes|Output bytes\" | no-more"
+            s1 = _parse_juniper_ifaces(_ssh_exec(ssh, cmd, timeout=12.0))
+            t1 = time.monotonic()
+            time.sleep(1.5)
+            s2 = _parse_juniper_ifaces(_ssh_exec(ssh, cmd, timeout=12.0))
+            return {"ok": True, "identity": f"{host} (Juniper Junos)", "interfaces": _compute_bps_delta(s1, s2, max(0.5, time.monotonic() - t1))}
+
+        if driver == "fortinet_ssh":
+            raw1 = _ssh_exec(ssh, "fnsysctl ifconfig", timeout=10.0)
+            if "RX bytes:" not in raw1:
+                raw1 = _ssh_exec(ssh, "get system interface physical", timeout=10.0)
+            s1 = _parse_fortinet_ifaces(raw1)
+            t1 = time.monotonic()
+            time.sleep(1.5)
+            raw2 = _ssh_exec(ssh, "fnsysctl ifconfig", timeout=10.0)
+            s2 = _parse_fortinet_ifaces(raw2) if "RX bytes:" in raw2 else s1
+            return {"ok": True, "identity": f"{host} (Fortinet FortiOS)", "interfaces": _compute_bps_delta(s1, s2, max(0.5, time.monotonic() - t1))}
+
+        if driver == "nokia_ssh":
+            raw = _ssh_exec(ssh, "show port", timeout=10.0)
+            return {"ok": True, "identity": f"{host} (Nokia SR OS)", "interfaces": _compute_bps_delta([], _parse_nokia_sros_ifaces(raw), 1.0)}
+
+        cmd_map = {
+            "cisco_ssh": "show interfaces",
+            "arista_ssh": "show interfaces | no-more",
+            "dell_ssh": "show interface | no-more",
+            "hpe_ssh": "display interface",
+            "huawei_ssh": "display interface",
+        }
+        cmd = cmd_map.get(driver, "show interfaces")
+        s1 = _parse_cisco_arista_dell_hpe_huawei(_ssh_exec(ssh, cmd, timeout=12.0))
+        t1 = time.monotonic()
+        time.sleep(1.5)
+        s2 = _parse_cisco_arista_dell_hpe_huawei(_ssh_exec(ssh, cmd, timeout=12.0))
+        label = driver.replace("_ssh", "").upper()
+        return {"ok": True, "identity": f"{host} ({label})", "interfaces": _compute_bps_delta(s1, s2, max(0.5, time.monotonic() - t1))}
+    finally:
+        ssh.close()
+
+
+def poll_vendor_ssh(driver: str, host: str, port: int, username: str, password: str) -> dict[str, Any]:
+    """Routes any OpenIX polling driver cleanly to its native collector."""
+    d = (driver or "mikrotik_ssh").strip().lower()
+    if d == "mikrotik_ssh":
+        return poll_mikrotik_ssh(host, port, username, password)
+    if d == "mikrotik_rest":
+        return poll_mikrotik_rest(host, port, username, password)
+    return poll_network_os_ssh(d, host, port, username, password)
 
 
 # ---------------------------------------------------------------------------

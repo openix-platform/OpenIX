@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Production-ready BGP Route Server & Peering Config Generator (BIRD 2, MikroTik RouterOS v7, FRR, Arista EOS)."""
+"""Production-ready Multi-Vendor BGP Route Server & Peering Config Generator.
+Supports: BIRD 2, FRRouting (Debian/Ubuntu/AlmaLinux/CentOS/RHEL/openSUSE/Rocky/SONiC/Cumulus),
+MikroTik RouterOS v6/v7, Juniper Junos (Modern & Legacy), Cisco IOS-XR/XE/NX-OS, Arista EOS,
+Fortinet FortiOS, Nokia SR OS/SR Linux, Dell OS10, HPE Aruba/Comware, Huawei VRP & NVIDIA Mellanox / GPU Fabric.
+"""
 import datetime
 import ipaddress
 import re
@@ -201,6 +205,145 @@ def generate_config(vendor: str, member: dict, settings: dict) -> str:
                 " exit-address-family",
             ])
         lines.append("!")
+        return "\n".join(lines) + "\n"
+
+    if v in ("juniper", "junos", "juniper_modern"):
+        v4_block = f"        family inet {{ address {ipv4}/{v4_mask}; }}\n" if ipv4 else ""
+        v6_block = f"        family inet6 {{ address {ipv6}/{v6_mask}; }}\n" if ipv6 else ""
+        peers_v4 = f"            neighbor {rs1_v4} {{ description \"{ixp_short} RS1 IPv4\"; peer-as {ixp_asn}; }}\n" if (ipv4 and rs1_v4) else ""
+        if ipv4 and rs2_v4:
+            peers_v4 += f"            neighbor {rs2_v4} {{ description \"{ixp_short} RS2 IPv4\"; peer-as {ixp_asn}; }}\n"
+        peers_v6 = f"            neighbor {rs1_v6} {{ description \"{ixp_short} RS1 IPv6\"; peer-as {ixp_asn}; }}\n" if (ipv6 and rs1_v6) else ""
+        if ipv6 and rs2_v6:
+            peers_v6 += f"            neighbor {rs2_v6} {{ description \"{ixp_short} RS2 IPv6\"; peer-as {ixp_asn}; }}\n"
+        return (
+            f"# {ixp_short} Juniper Junos (Modern Hierarchical) Peering Configuration\n"
+            f"# Member: {full_name} (AS{asn}) | VLAN: {vlan_id}\n\n"
+            f"interfaces {{\n    {port_name} {{\n        vlan-tagging;\n        unit {vlan_id} {{\n"
+            f"            description \"{ixp_short} Peering LAN (AS{asn})\";\n            vlan-id {vlan_id};\n"
+            f"{v4_block}{v6_block}        }}\n    }}\n}}\n"
+            f"protocols {{\n    bgp {{\n        group {ixp_slug}-rs-v4 {{\n            type external;\n            local-as {asn};\n{peers_v4}        }}\n"
+            f"        group {ixp_slug}-rs-v6 {{\n            type external;\n            local-as {asn};\n{peers_v6}        }}\n    }}\n}}\n"
+        )
+
+    if v in ("juniper_legacy", "junos_legacy", "junos_set"):
+        lines = [
+            f"# {ixp_short} Juniper Junos (Legacy / Set-Style CLI) Peering Configuration",
+            f"# Member: {full_name} (AS{asn}) | VLAN: {vlan_id}",
+            f"set interfaces {port_name} vlan-tagging",
+            f"set interfaces {port_name} unit {vlan_id} vlan-id {vlan_id}",
+            f'set interfaces {port_name} unit {vlan_id} description "{ixp_short} Peering LAN"',
+        ]
+        if ipv4:
+            lines.append(f"set interfaces {port_name} unit {vlan_id} family inet address {ipv4}/{v4_mask}")
+        if ipv6:
+            lines.append(f"set interfaces {port_name} unit {vlan_id} family inet6 address {ipv6}/{v6_mask}")
+        lines.append(f"set routing-options autonomous-system {asn}")
+        if ipv4 and rs1_v4:
+            lines.append(f"set protocols bgp group {ixp_slug}-rs type external")
+            lines.append(f"set protocols bgp group {ixp_slug}-rs neighbor {rs1_v4} peer-as {ixp_asn}")
+        if ipv6 and rs1_v6:
+            lines.append(f"set protocols bgp group {ixp_slug}-rs neighbor {rs1_v6} peer-as {ixp_asn}")
+        lines.append("commit and-quit")
+        return "\n".join(lines) + "\n"
+
+    if v in ("cisco", "cisco_xr", "cisco_ios", "cisco_nxos"):
+        lines = [
+            f"! {ixp_short} Cisco IOS-XR / IOS-XE / NX-OS Peering Configuration",
+            f"! Member: {full_name} (AS{asn}) | VLAN: {vlan_id}",
+            f"interface {port_name}.{vlan_id}",
+            f" description {ixp_short} | AS{asn} | {name}",
+            f" encapsulation dot1q {vlan_id}",
+        ]
+        if ipv4:
+            lines.append(f" ipv4 address {ipv4}/{v4_mask}")
+        if ipv6:
+            lines.append(f" ipv6 address {ipv6}/{v6_mask}")
+        lines.extend([" no shutdown", "!", f"router bgp {asn}"])
+        if ipv4 and rs1_v4:
+            lines.extend([f" neighbor {rs1_v4}", f"  remote-as {ixp_asn}", f"  description {ixp_short} RS1 IPv4", "  address-family ipv4 unicast", f"   maximum-prefix {max4}", "  !"])
+        if ipv6 and rs1_v6:
+            lines.extend([f" neighbor {rs1_v6}", f"  remote-as {ixp_asn}", f"  description {ixp_short} RS1 IPv6", "  address-family ipv6 unicast", f"   maximum-prefix {max6}", "  !"])
+        lines.append("!")
+        return "\n".join(lines) + "\n"
+
+    if v in ("fortinet", "fortigate", "fortios"):
+        lines = [
+            f"# {ixp_short} Fortinet FortiGate / FortiOS Peering Configuration",
+            f"# Member: {full_name} (AS{asn}) | VLAN: {vlan_id}",
+            "config system interface",
+            f'    edit "vlan-{ixp_slug}"',
+            f'        set interface "{port_name}"',
+            f"        set vlanid {vlan_id}",
+        ]
+        if ipv4:
+            lines.append(f"        set ip {ipv4}/{v4_mask}")
+        if ipv6:
+            lines.extend(["        config ipv6", f"            set ip6-address {ipv6}/{v6_mask}", "        end"])
+        lines.extend(["    next", "end", "", "config router bgp", f"    set as {asn}", "    config neighbor"])
+        if ipv4 and rs1_v4:
+            lines.extend([f'        edit "{rs1_v4}"', f"            set remote-as {ixp_asn}", "            set ebgp-enforce-multihop disable", "        next"])
+        if ipv6 and rs1_v6:
+            lines.extend([f'        edit "{rs1_v6}"', f"            set remote-as {ixp_asn}", "            set activate6 enable", "        next"])
+        lines.extend(["    end", "end"])
+        return "\n".join(lines) + "\n"
+
+    if v in ("nokia", "sros", "srlinux"):
+        lines = [
+            f"# {ixp_short} Nokia SR OS / SR Linux Peering Configuration",
+            f"# Member: {full_name} (AS{asn}) | VLAN: {vlan_id}",
+            f'/configure router Base interface "{ixp_slug}-lan" port {port_name}:{vlan_id}',
+        ]
+        if ipv4:
+            lines.append(f'/configure router Base interface "{ixp_slug}-lan" address {ipv4}/{v4_mask}')
+        if ipv6:
+            lines.append(f'/configure router Base interface "{ixp_slug}-lan" ipv6 address {ipv6}/{v6_mask}')
+        lines.append(f'/configure router Base autonomous-system {asn}')
+        if ipv4 and rs1_v4:
+            lines.append(f'/configure router Base bgp group "{ixp_slug}-rs" neighbor {rs1_v4} peer-as {ixp_asn}')
+        if ipv6 and rs1_v6:
+            lines.append(f'/configure router Base bgp group "{ixp_slug}-rs" neighbor {rs1_v6} peer-as {ixp_asn}')
+        return "\n".join(lines) + "\n"
+
+    if v in ("dell", "dell_os10", "powerswitch", "hpe", "aruba", "comware", "huawei", "vrp"):
+        label = "Dell OS10 / PowerSwitch" if v.startswith(("dell", "power")) else ("HPE Aruba AOS-CX / Comware" if v in ("hpe", "aruba", "comware") else "Huawei VRP")
+        lines = [
+            f"! {ixp_short} {label} Switch & BGP Peering Configuration",
+            f"! Member: {full_name} (AS{asn}) | Port: {port_name} | VLAN: {vlan_id}",
+            f"vlan {vlan_id}",
+            f" description {ixp_short}-PEERING-LAN",
+            "!",
+            f"interface {port_name}",
+            f" description {ixp_short} | AS{asn} | {name}",
+            " no shutdown",
+            f" switchport access vlan {vlan_id}",
+            "!",
+            f"router bgp {asn}",
+        ]
+        if ipv4 and rs1_v4:
+            lines.append(f" neighbor {rs1_v4} remote-as {ixp_asn}")
+        if ipv6 and rs1_v6:
+            lines.append(f" neighbor {rs1_v6} remote-as {ixp_asn}")
+        lines.append("!")
+        return "\n".join(lines) + "\n"
+
+    if v in ("mellanox", "mellanox_nvidia", "nvidia", "linux_mellanox", "debian", "ubuntu", "almalinux", "centos", "rhel", "opensuse"):
+        lines = [
+            f"# {ixp_short} Linux OS (Debian/Ubuntu/AlmaLinux/CentOS/RHEL/openSUSE) + NVIDIA Mellanox ConnectX / BlueField / GPUDirect RDMA",
+            f"# Member: {full_name} (AS{asn}) | VLAN: {vlan_id} | NIC: {port_name}",
+            f"ip link add link {port_name} name {port_name}.{vlan_id} type vlan id {vlan_id}",
+            f"ip link set dev {port_name}.{vlan_id} mtu 1500 up",
+        ]
+        if ipv4:
+            lines.append(f"ip addr add {ipv4}/{v4_mask} dev {port_name}.{vlan_id}")
+        if ipv6:
+            lines.append(f"ip -6 addr add {ipv6}/{v6_mask} dev {port_name}.{vlan_id}")
+        lines.extend([
+            "# Optional: Mellanox ConnectX / BlueField hardware offload & RoCEv2 ECN tuning",
+            f"ethtool -K {port_name} rx on tx on gro on lro off 2>/dev/null || true",
+            "# Pair with BIRD 2 or FRRouting (FRR) for Route Server BGP sessions:",
+            f"# RS1 IPv4: {rs1_v4} (AS{ixp_asn}) | RS1 IPv6: {rs1_v6} (AS{ixp_asn})",
+        ])
         return "\n".join(lines) + "\n"
 
     # Arista EOS switch port & MAC security

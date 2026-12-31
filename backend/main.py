@@ -35,9 +35,11 @@ from collectors import (
     fetch_manrs_asns,
     peeringdb_fetch_ix_members,
     peeringdb_search_ix,
+    SUPPORTED_POLL_DRIVERS,
     poll_mikrotik_rest,
     poll_mikrotik_ssh,
     poll_snmp_sysdescr,
+    poll_vendor_ssh,
     real_looking_glass_query,
     ripestat_asn_lookup,
     verify_asn_rpki,
@@ -398,15 +400,14 @@ def require_admin(user=Depends(require_user)) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Real Switch Poller (MikroTik SSH / MikroTik REST / SNMP v2c)
+# Real Multi-Vendor Switch & Router Poller (MikroTik / Linux OS / Juniper / Cisco / Arista / Fortinet / Nokia / Dell / HPE / Huawei / Mellanox / SNMP v2c)
 # ---------------------------------------------------------------------------
 def _poll_single_switch_sync(sw: dict) -> dict[str, Any]:
-    ptype = (sw.get("poll_type") or "mikrotik_ssh").lower()
-    if ptype == "mikrotik_ssh":
-        return poll_mikrotik_ssh(sw["mgmt_ip"], sw.get("api_port") or 22, sw.get("api_username") or "", sw.get("api_password") or "")
-    if ptype == "mikrotik_rest":
-        return poll_mikrotik_rest(sw["mgmt_ip"], sw.get("api_port") or 443, sw.get("api_username") or "", sw.get("api_password") or "")
-    return poll_snmp_sysdescr(sw["mgmt_ip"], sw.get("snmp_port") or 161, sw.get("snmp_community") or "public")
+    ptype = (sw.get("poll_type") or "mikrotik_ssh").strip().lower()
+    if ptype in ("snmp", "snmp_v2c"):
+        return poll_snmp_sysdescr(sw["mgmt_ip"], sw.get("snmp_port") or 161, sw.get("snmp_community") or "public")
+    default_port = 443 if ptype == "mikrotik_rest" else 22
+    return poll_vendor_ssh(ptype, sw["mgmt_ip"], sw.get("api_port") or default_port, sw.get("api_username") or "", sw.get("api_password") or "")
 
 
 def _record_switch_poll(sw_id: int) -> dict[str, Any]:

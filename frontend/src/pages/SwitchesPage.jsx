@@ -215,7 +215,7 @@ export default function SwitchesPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900">{t("sw.title")}</h1>
-          <p className="text-xs text-slate-500 mt-0.5">Live MikroTik RouterOS (SSH / REST API) and SNMP v2c IF-MIB telemetry, auto-polled every 30s.</p>
+          <p className="text-xs text-slate-500 mt-0.5">Multi-vendor SSH, REST API &amp; SNMP v2c IF-MIB telemetry (MikroTik, Linux OS, Juniper, Cisco, Arista, Fortinet, Nokia, Dell, HPE, Huawei &amp; NVIDIA Mellanox), auto-polled every 30s.</p>
         </div>
         <button type="button" onClick={openAdd} className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-700">
           <Plus className="h-4 w-4" /> {t("btn.add_switch")}
@@ -441,14 +441,44 @@ export default function SwitchesPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div><label className="block font-medium mb-1">Device Name *</label><input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="w-full h-9 rounded border border-slate-200 px-2.5 font-mono" /></div>
               <div><label className="block font-medium mb-1">Management IP *</label><input required value={form.mgmt_ip} onChange={(e) => setForm({ ...form, mgmt_ip: e.target.value })} className="w-full h-9 rounded border border-slate-200 px-2.5 font-mono" placeholder="192.0.2.1" /></div>
-              <div><label className="block font-medium mb-1">Vendor</label><input value={form.vendor} onChange={(e) => setForm({ ...form, vendor: e.target.value })} placeholder="MikroTik, Arista, Juniper, Cisco" className="w-full h-9 rounded border border-slate-200 px-2.5" /></div>
-              <div><label className="block font-medium mb-1">Model</label><input value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} className="w-full h-9 rounded border border-slate-200 px-2.5" /></div>
+              <div><label className="block font-medium mb-1">Vendor / OS</label><input value={form.vendor} onChange={(e) => setForm({ ...form, vendor: e.target.value })} placeholder="MikroTik, Debian, Ubuntu, Juniper, Fortinet, Nokia, Dell, HPE, NVIDIA" className="w-full h-9 rounded border border-slate-200 px-2.5" /></div>
+              <div><label className="block font-medium mb-1">Model / NIC / GPU</label><input value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} placeholder="CCR2216, MX480, ConnectX-7, BlueField-3" className="w-full h-9 rounded border border-slate-200 px-2.5" /></div>
               <div>
                 <label className="block font-medium mb-1">Polling Driver</label>
                 <select value={form.poll_type} onChange={(e) => setForm({ ...form, poll_type: e.target.value, api_port: e.target.value === "mikrotik_rest" ? 443 : 22 })} className="w-full h-9 rounded border border-slate-200 px-2">
-                  <option value="mikrotik_ssh">MikroTik RouterOS SSH</option>
-                  <option value="mikrotik_rest">MikroTik RouterOS REST API</option>
-                  <option value="snmp_v2c">SNMP v2c IF-MIB (UDP 161)</option>
+                  <optgroup label="Hardware Routers &amp; Carrier Switches">
+                    <option value="mikrotik_ssh">MikroTik RouterOS v6/v7 (SSH)</option>
+                    <option value="mikrotik_rest">MikroTik RouterOS v7 (REST API)</option>
+                    <option value="juniper_ssh">Juniper Junos Modern (SSH)</option>
+                    <option value="juniper_legacy_ssh">Juniper Junos Legacy (SSH)</option>
+                    <option value="cisco_ssh">Cisco IOS / IOS-XE / IOS-XR / NX-OS (SSH)</option>
+                    <option value="arista_ssh">Arista EOS (SSH)</option>
+                    <option value="fortinet_ssh">Fortinet FortiGate / FortiOS (SSH)</option>
+                    <option value="nokia_ssh">Nokia SR OS / SR Linux (SSH)</option>
+                    <option value="dell_ssh">Dell OS10 / PowerSwitch / Force10 (SSH)</option>
+                    <option value="hpe_ssh">HPE Aruba AOS-CX / Comware (SSH)</option>
+                    <option value="huawei_ssh">Huawei VRP (SSH)</option>
+                  </optgroup>
+                  <optgroup label="Linux &amp; BSD Router Operating Systems">
+                    <option value="debian_ssh">Debian Linux (SSH / BIRD / FRR)</option>
+                    <option value="ubuntu_ssh">Ubuntu Server (SSH / BIRD / FRR)</option>
+                    <option value="almalinux_ssh">AlmaLinux (SSH / BIRD / FRR)</option>
+                    <option value="centos_ssh">CentOS / CentOS Stream (SSH)</option>
+                    <option value="rhel_ssh">Red Hat Enterprise Linux / RHEL (SSH)</option>
+                    <option value="opensuse_ssh">openSUSE / SLES (SSH)</option>
+                    <option value="rocky_ssh">Rocky Linux (SSH)</option>
+                    <option value="vyos_ssh">VyOS Router (SSH)</option>
+                    <option value="cumulus_ssh">NVIDIA Cumulus Linux (SSH)</option>
+                    <option value="sonic_ssh">SONiC / Enterprise SONiC (SSH)</option>
+                    <option value="freebsd_ssh">FreeBSD / OPNsense / pfSense (SSH)</option>
+                    <option value="linux_ssh">Generic Linux Router (SSH)</option>
+                  </optgroup>
+                  <optgroup label="SmartNIC, DPU &amp; GPU AI-Fabric">
+                    <option value="mellanox_ssh">NVIDIA Mellanox ConnectX / BlueField DPU / GPU Fabric (SSH)</option>
+                  </optgroup>
+                  <optgroup label="Universal SNMP">
+                    <option value="snmp_v2c">SNMP v2c IF-MIB (UDP 161)</option>
+                  </optgroup>
                 </select>
               </div>
               <div><label className="block font-medium mb-1">Facility / Datacenter</label><input value={form.facility} onChange={(e) => setForm({ ...form, facility: e.target.value })} className="w-full h-9 rounded border border-slate-200 px-2.5" /></div>
